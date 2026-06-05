@@ -66,7 +66,7 @@ function ProjectPickerModal({
     return bTime - aTime;
   });
 
-  const handlePickProject = async (path: string) => {
+  const handleProjectPick = async (path: string) => {
     if (creating) return;
     setCreating(path);
     setError("");
@@ -109,14 +109,14 @@ function ProjectPickerModal({
   };
 
   const selectCurrent = () => {
-    if (browsePath) handlePickProject(browsePath);
+    if (browsePath) handleProjectPick(browsePath);
   };
 
   const handleManualSubmit = (e: Event) => {
     e.preventDefault();
     const trimmed = manualPath.trim();
     if (!trimmed) return;
-    handlePickProject(trimmed);
+    handleProjectPick(trimmed);
   };
 
   return (
@@ -153,7 +153,7 @@ function ProjectPickerModal({
                   <Clickable
                     key={p.path}
                     class={`project-picker-item${creating === p.path ? " creating" : ""}`}
-                    onClick={() => handlePickProject(p.path)}
+                    onClick={() => handleProjectPick(p.path)}
                   >
                     <div class="project-picker-name">{p.name}</div>
                     <div class="project-picker-meta">
