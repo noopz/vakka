@@ -68,7 +68,14 @@ mqttClient.on("error", (err) => {
 const healthCheckTimer = setInterval(() => healthCheck(db), 30_000);
 
 // Localhost ingest sink for cc-pty-preload streamed events (PID→session→MQTT).
-const ptyIngestServer = startPtyIngestServer(db, mqttClient);
+// A port collision here must not crash the manager — degrade pty-spawned mode
+// only; other control modes keep working.
+let ptyIngestServer: { stop: () => void } | undefined;
+try {
+  ptyIngestServer = startPtyIngestServer(db, mqttClient);
+} catch (err) {
+  logger.error("manager", "Failed to start PTY ingest server (pty-spawned mode unavailable)", err);
+}
 
 // ── Command handling ─────────────────────────────────────────────────
 

@@ -5,6 +5,10 @@ import type { MqttClient } from "mqtt";
 import { copyMessages, createSession, getActiveSessions, updateSessionPid } from "../db/queries.js";
 import { logger } from "../shared/logger.js";
 
+// The only subtopics the pty preload is allowed to publish to. Prevents a
+// local process from POSTing to sensitive topics (input/kill/status/etc.).
+const PTY_INGEST_SUBTOPICS = new Set(["output", "permission", "question"]);
+
 export interface PtyClaudeConfig {
   projectPath: string;
   preloadPath: string;
@@ -175,6 +179,7 @@ export function handleSpawnPtyClaude(
 
 // Resolve a claude OS PID to the vakka session id (pty-spawned sessions only).
 export function resolvePidToSession(db: Database, pid: number): string | null {
+  // O(n) over active sessions; fine for typical session counts — push to SQL if it grows.
   for (const s of getActiveSessions(db)) {
     if (s.pid === pid && s.control_mode === "pty-spawned") return s.id;
   }
@@ -189,6 +194,8 @@ export interface PtyIngestServer {
 // knows only its OS PID; we resolve PID→sessionId and republish the body onto
 // the normal per-session MQTT subtopic, so the existing mqtt-handler →
 // normalizer → chat_messages pipeline ingests it unchanged.
+// Trust boundary: localhost-only bind + PID-match (resolvePidToSession) is the
+// sole gate; the subtopic allowlist below blocks publishing to sensitive topics.
 export function startPtyIngestServer(
   db: Database,
   mqttClient: MqttClient,
@@ -202,6 +209,9 @@ export function startPtyIngestServer(
       if (!m || req.method !== "POST") return new Response("not found", { status: 404 });
       const pid = Number(m[1]);
       const subtopic = m[2]; // "output" | "permission" | "question"
+      if (!PTY_INGEST_SUBTOPICS.has(subtopic)) {
+        return new Response("forbidden subtopic", { status: 403 });
+      }
       const sessionId = resolvePidToSession(db, pid);
       if (!sessionId) return new Response("no session", { status: 404 });
       const bodyText = await req.text();
