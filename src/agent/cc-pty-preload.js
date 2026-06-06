@@ -75,7 +75,7 @@ export function toolUseToCardEnvelope(tu) {
 const DISABLED = process.env.VAKKA_DISABLE_PTY_PRELOAD === "1";
 const isClaude =
   typeof process.execPath === "string" && process.execPath.includes("/claude/versions/");
-// Default port is a placeholder; Task 10 owns the real ingest server.
+// Posts to the manager's PID-keyed ingest server (default 127.0.0.1:4317).
 const INGEST = (process.env.VAKKA_PTY_INGEST_URL || "http://127.0.0.1:4317").replace(/\/+$/, "");
 const PID = process.pid;
 

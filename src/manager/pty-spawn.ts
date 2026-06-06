@@ -2,7 +2,14 @@ import type { Database } from "bun:sqlite";
 import { mkdirSync, openSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import type { MqttClient } from "mqtt";
-import { copyMessages, createSession, getActiveSessions, updateSessionPid } from "../db/queries.js";
+import {
+  copyMessages,
+  createSession,
+  getActiveSessions,
+  getSession,
+  updateSessionPid,
+  updateSessionStatus,
+} from "../db/queries.js";
 import { logger } from "../shared/logger.js";
 import { answerToKeys } from "../agent/pty-answer-keys.js";
 
@@ -169,6 +176,21 @@ export function handleSpawnPtyClaude(
 
   handle.exited.finally(() => {
     ptyRegistry.delete(sessionId);
+    try {
+      const s = getSession(deps.db, sessionId);
+      // Only transition if still marked live — don't stomp an already-reaped/failed row.
+      if (
+        s &&
+        (s.status === "running" ||
+          s.status === "starting" ||
+          s.status === "waiting_permission" ||
+          s.status === "waiting_input")
+      ) {
+        updateSessionStatus(deps.db, sessionId, "completed");
+      }
+    } catch {
+      /* db may be closed during shutdown */
+    }
   });
 
   deps.publishResponse(commandId, { ok: true, sessionId, pid: handle.pid });

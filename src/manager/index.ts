@@ -515,6 +515,29 @@ function handleResume(commandId: string, data: Record<string, any>): void {
     return;
   }
 
+  // pty-spawned sessions resume by relaunching `claude --resume <sdk_session_id>`
+  // in a fresh PTY (a NEW claude session id results, like rc-spawned). Re-route
+  // to handleSpawnPtyClaude rather than the sdk-wrapper spawner.
+  if (session.control_mode === "pty-spawned") {
+    handleSpawnPtyClaude(
+      commandId,
+      session.project_path,
+      session.model,
+      {
+        resumeSessionId: session.sdk_session_id,
+        resumedFromVakkaId: sessionId,
+      },
+      {
+        db,
+        publishResponse,
+        publishPtyOut: (sid, chunk) => {
+          mqttClient.publish(topics(sid).ptyOut, Buffer.from(chunk));
+        },
+      },
+    );
+    return;
+  }
+
   updateSessionStatus(db, sessionId, "starting");
 
   const { pid } = spawnAgent({
