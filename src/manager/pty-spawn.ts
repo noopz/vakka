@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { mkdirSync, openSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { createSession, updateSessionPid } from "../db/queries.js";
+import { copyMessages, createSession, updateSessionPid } from "../db/queries.js";
 import { logger } from "../shared/logger.js";
 
 export interface PtyClaudeConfig {
@@ -117,17 +117,35 @@ export function handleSpawnPtyClaude(
   deps: SpawnPtyDeps,
 ): void {
   const sessionId = crypto.randomUUID();
+  const startTimeMs = Date.now();
   createSession(deps.db, {
     id: sessionId,
     project_path: projectPath,
     model,
     forked_from_sdk_id: data.forkedFromSdkId as string | undefined,
     control_mode: "pty-spawned",
+    start_time_ms: startTimeMs,
   });
+
+  // For resumed sessions, copy the prior conversation's messages so the chat
+  // view has display continuity. CC has the real transcript via resume/fork;
+  // these rows are pure UI state.
+  const resumedFromVakkaId = data.resumedFromVakkaId as string | undefined;
+  if (resumedFromVakkaId) {
+    try {
+      const copied = copyMessages(deps.db, resumedFromVakkaId, sessionId);
+      logger.info(
+        "pty-spawn",
+        `Copied ${copied} messages from ${resumedFromVakkaId.slice(0, 8)} → ${sessionId.slice(0, 8)}`,
+      );
+    } catch (err) {
+      logger.warn("pty-spawn", `Failed to copy messages from ${resumedFromVakkaId}`, err);
+    }
+  }
 
   const logDir = join(PTY_VAKKA_ROOT, "logs", "agents");
   mkdirSync(logDir, { recursive: true });
-  const logPath = join(logDir, `pty-${Date.now()}.log`);
+  const logPath = join(logDir, `pty-${startTimeMs}.log`);
   const preloadPath = join(PTY_VAKKA_ROOT, "src", "agent", "cc-pty-preload.js");
 
   const handle = spawnPtyClaude(
@@ -143,7 +161,7 @@ export function handleSpawnPtyClaude(
   ptyRegistry.set(sessionId, handle);
   updateSessionPid(deps.db, sessionId, handle.pid);
 
-  handle.exited.then(() => {
+  handle.exited.finally(() => {
     ptyRegistry.delete(sessionId);
   });
 
