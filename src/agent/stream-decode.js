@@ -7,4 +7,8 @@ export class StreamDecoder {
     if (typeof chunk === "string") return chunk;
     return this._dec.decode(chunk, { stream: true });
   }
+
+  // NOTE: when a future caller (e.g. the PTY terminal path) needs to drain
+  // incomplete trailing bytes at stream end, add a flush() that calls
+  // this._dec.decode() with no args. Not added now — no current caller needs it (YAGNI).
 }

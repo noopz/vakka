@@ -21,4 +21,20 @@ describe("StreamDecoder", () => {
     const d = new StreamDecoder();
     expect(d.decode("hello")).toBe("hello");
   });
+
+  test("decodes a 3-byte char split after the SECOND byte", () => {
+    const d = new StreamDecoder();
+    const bytes = new Uint8Array([0xe2, 0x96, 0x9b]); // "▛"
+    const first = d.decode(bytes.slice(0, 2));
+    const rest = d.decode(bytes.slice(2));
+    expect(first + rest).toBe("▛");
+  });
+
+  test("decodes a 4-byte emoji split mid-sequence", () => {
+    const d = new StreamDecoder();
+    const bytes = new Uint8Array([0xf0, 0x9f, 0x8e, 0x89]); // "🎉" U+1F389
+    const a = d.decode(bytes.slice(0, 2));
+    const b = d.decode(bytes.slice(2));
+    expect(a + b).toBe("🎉");
+  });
 });
