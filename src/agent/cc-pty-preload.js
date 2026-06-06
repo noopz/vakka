@@ -15,6 +15,63 @@ export function sseEventToOutputMessage(evt) {
   return evt.data; // data is already the {type, ...} SDK-stream shape
 }
 
+// Reassemble a streamed tool_use block from SSE events. onEvent returns the
+// completed {id, name, input} when a tool_use block ends, else null. Tracks
+// multiple concurrent blocks by their `index`.
+export class ToolUseAccumulator {
+  constructor() {
+    this._blocks = new Map();
+  } // index -> {id,name,jsonParts:[]}
+  onEvent(evt) {
+    const d = evt?.data;
+    if (!d) return null;
+    if (d.type === "content_block_start" && d.content_block?.type === "tool_use") {
+      this._blocks.set(d.index, {
+        id: d.content_block.id,
+        name: d.content_block.name,
+        jsonParts: [],
+      });
+      return null;
+    }
+    if (d.type === "content_block_delta" && d.delta?.type === "input_json_delta") {
+      const b = this._blocks.get(d.index);
+      if (b) b.jsonParts.push(d.delta.partial_json || "");
+      return null;
+    }
+    if (d.type === "content_block_stop") {
+      const b = this._blocks.get(d.index);
+      this._blocks.delete(d.index);
+      if (!b) return null;
+      let input = {};
+      try {
+        input = JSON.parse(b.jsonParts.join(""));
+      } catch {
+        /* partial/empty */
+      }
+      return { id: b.id, name: b.name, input };
+    }
+    return null;
+  }
+}
+
+// Classify a completed tool_use into a card subtopic + payload, or null.
+export function toolUseToCardEnvelope(tu) {
+  if (!tu) return null;
+  if (tu.name === "AskUserQuestion") {
+    return {
+      subtopic: "question",
+      payload: { tool_use_id: tu.id, questions: tu.input?.questions ?? [] },
+    };
+  }
+  if (tu.name === "ExitPlanMode") {
+    return {
+      subtopic: "question",
+      payload: { tool_use_id: tu.id, plan: tu.input?.plan ?? "", kind: "plan" },
+    };
+  }
+  return null; // permission-gated tools handled in a later iteration
+}
+
 const DISABLED = process.env.VAKKA_DISABLE_PTY_PRELOAD === "1";
 const isClaude =
   typeof process.execPath === "string" && process.execPath.includes("/claude/versions/");
@@ -57,10 +114,13 @@ if (!DISABLED && isClaude) {
           const reader = clone.body.getReader();
           const dec = new StreamDecoder();
           const parser = new SseParser();
+          const acc = new ToolUseAccumulator();
           const emit = (text) => {
             for (const evt of parser.push(text)) {
               const msg = sseEventToOutputMessage(evt);
               if (msg) post(`/pty-ingest/${PID}/output`, msg);
+              const card = toolUseToCardEnvelope(acc.onEvent(evt));
+              if (card) post(`/pty-ingest/${PID}/${card.subtopic}`, card.payload);
             }
           };
           try {
