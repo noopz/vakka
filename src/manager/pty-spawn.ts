@@ -1,4 +1,7 @@
-import { openSync, writeSync } from "node:fs";
+import type { Database } from "bun:sqlite";
+import { mkdirSync, openSync, writeSync } from "node:fs";
+import { join } from "node:path";
+import { createSession, updateSessionPid } from "../db/queries.js";
 import { logger } from "../shared/logger.js";
 
 export interface PtyClaudeConfig {
@@ -90,4 +93,63 @@ export function spawnPtyClaude(
       }
     },
   };
+}
+
+// Repo root for the pty log path + preload path. (VAKKA_ROOT env wins, else
+// import.meta.dir minus /src/manager — same form spawner.ts uses.)
+const PTY_VAKKA_ROOT = process.env.VAKKA_ROOT ?? import.meta.dir.replace("/src/manager", "");
+
+// Registry of live PTY handles by vakka session id, so the mqtt-handler can
+// write keystrokes/resizes to the owned PTY (Task 8).
+export const ptyRegistry = new Map<string, PtyHandle>();
+
+export interface SpawnPtyDeps {
+  db: Database;
+  publishResponse: (commandId: string, payload: Record<string, unknown>) => void;
+  publishPtyOut: (sessionId: string, chunk: Uint8Array | string) => void;
+}
+
+export function handleSpawnPtyClaude(
+  commandId: string,
+  projectPath: string,
+  model: string,
+  data: Record<string, unknown>,
+  deps: SpawnPtyDeps,
+): void {
+  const sessionId = crypto.randomUUID();
+  createSession(deps.db, {
+    id: sessionId,
+    project_path: projectPath,
+    model,
+    forked_from_sdk_id: data.forkedFromSdkId as string | undefined,
+    control_mode: "pty-spawned",
+  });
+
+  const logDir = join(PTY_VAKKA_ROOT, "logs", "agents");
+  mkdirSync(logDir, { recursive: true });
+  const logPath = join(logDir, `pty-${Date.now()}.log`);
+  const preloadPath = join(PTY_VAKKA_ROOT, "src", "agent", "cc-pty-preload.js");
+
+  const handle = spawnPtyClaude(
+    {
+      projectPath,
+      preloadPath,
+      logPath,
+      resumeSessionId: data.resumeSessionId as string | undefined,
+      forkSession: data.forkSession === true,
+    },
+    (chunk) => deps.publishPtyOut(sessionId, chunk),
+  );
+  ptyRegistry.set(sessionId, handle);
+  updateSessionPid(deps.db, sessionId, handle.pid);
+
+  handle.exited.then(() => {
+    ptyRegistry.delete(sessionId);
+  });
+
+  deps.publishResponse(commandId, { ok: true, sessionId, pid: handle.pid });
+  logger.info(
+    "pty-spawn",
+    `pty-spawned session ${sessionId} for ${projectPath} (PID ${handle.pid})`,
+  );
 }

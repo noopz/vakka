@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import type { MqttClient } from "mqtt";
 
 import { getConfig } from "../shared/config.js";
-import { createMQTTClient, commandTopics, systemTopics } from "../shared/mqtt.js";
+import { createMQTTClient, commandTopics, systemTopics, topics } from "../shared/mqtt.js";
 import { logger } from "../shared/logger.js";
 import { initDatabase } from "../db/schema.js";
 import {
@@ -17,6 +17,7 @@ import {
   copyMessages,
 } from "../db/queries.js";
 import { spawnAgent, spawnRcClaude, killAgent, healthCheck } from "./spawner.js";
+import { handleSpawnPtyClaude } from "./pty-spawn.js";
 import { awaitManifestForPid } from "./rc-attached.js";
 import { setupManagerMQTTHandler } from "./mqtt-handler.js";
 import { shutdown, setRestarting } from "./shutdown.js";
@@ -226,6 +227,17 @@ function handleSpawn(commandId: string, data: Record<string, any>): void {
     handleSpawnRcClaude(commandId, resolvedPath, model, data).catch((err) => {
       logger.error("manager", `rc-spawned spawn failed`, err);
       publishResponse(commandId, { ok: false, error: err?.message ?? String(err) });
+    });
+    return;
+  }
+
+  if (controlMode === "pty-spawned") {
+    handleSpawnPtyClaude(commandId, resolvedPath, model, data, {
+      db,
+      publishResponse,
+      publishPtyOut: (sid, chunk) => {
+        mqttClient.publish(topics(sid).ptyOut, Buffer.from(chunk));
+      },
     });
     return;
   }

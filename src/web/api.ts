@@ -321,7 +321,7 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
       model?: string;
       resumeFrom?: string;
       resumeFromExternal?: string;
-      controlMode?: "sdk-wrapper" | "rc-spawned";
+      controlMode?: "sdk-wrapper" | "rc-spawned" | "pty-spawned";
     };
     if (!projectPath) {
       res.status(400).json({ error: "projectPath is required" });
