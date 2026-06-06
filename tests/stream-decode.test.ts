@@ -1,0 +1,24 @@
+import { describe, expect, test } from "bun:test";
+import { StreamDecoder } from "../src/agent/stream-decode.js";
+
+describe("StreamDecoder", () => {
+  test("decodes a multibyte char split across two chunks", () => {
+    const d = new StreamDecoder();
+    // "▛" is U+259B → 3 UTF-8 bytes: E2 96 9B. Split after the first byte.
+    const bytes = new Uint8Array([0xe2, 0x96, 0x9b]);
+    const first = d.decode(bytes.slice(0, 1));
+    const rest = d.decode(bytes.slice(1));
+    expect(first + rest).toBe("▛");
+  });
+
+  test("naive per-chunk decode would corrupt (control test)", () => {
+    const bytes = new Uint8Array([0xe2, 0x96, 0x9b]);
+    const naive = new TextDecoder().decode(bytes.slice(0, 1)) + new TextDecoder().decode(bytes.slice(1));
+    expect(naive).not.toBe("▛"); // demonstrates why StreamDecoder exists
+  });
+
+  test("passes through plain strings unchanged", () => {
+    const d = new StreamDecoder();
+    expect(d.decode("hello")).toBe("hello");
+  });
+});
