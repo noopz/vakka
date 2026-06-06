@@ -138,7 +138,7 @@ export function ProjectHomeRoute({ slug }: { slug: string }) {
     [liveView.value, project?.path],
   );
   const liveSessions = useMemo(
-    () => projectLive.filter((r) => r.transport === "wrapper" || r.transport === "cli"),
+    () => projectLive.filter((r) => r.transport === "wrapper" || r.transport === "pty" || r.transport === "cli"),
     [projectLive],
   );
   const rcForProject = useMemo(
@@ -317,9 +317,9 @@ export function ProjectHomeRoute({ slug }: { slug: string }) {
           <div class="ph-live-grid">
             {liveSessions.map((r) => {
               const navId =
-                r.transport === "wrapper" ? r.vakka_session_id : r.sdk_session_id;
+                r.transport === "wrapper" || r.transport === "pty" ? r.vakka_session_id : r.sdk_session_id;
               const handleClick = () => {
-                if (r.transport === "wrapper" && r.slug && navId) {
+                if ((r.transport === "wrapper" || r.transport === "pty") && r.slug && navId) {
                   nav.goSession(r.slug, navId);
                   return;
                 }
@@ -329,7 +329,7 @@ export function ProjectHomeRoute({ slug }: { slug: string }) {
               const idLabel = navId
                 ? (_demo ? redactId(navId) : shortUuid(navId))
                 : `pid ${r.pid ?? "?"}`;
-              const badge = r.transport === "wrapper" ? "vk" : "cli";
+              const badge = r.transport === "wrapper" || r.transport === "pty" ? "vk" : "cli";
               return (
                 <Clickable
                   key={`${r.transport}:${r.pid ?? r.vakka_session_id ?? r.sdk_session_id ?? r.cwd}`}

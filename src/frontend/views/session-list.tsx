@@ -389,7 +389,7 @@ export function SessionList({
           pendingCount: pendingActions.value.get(cseId) ?? 0,
           isCurrent: false,
         });
-      } else if (r.transport === "wrapper") {
+      } else if (r.transport === "wrapper" || r.transport === "pty") {
         const sid = r.vakka_session_id;
         if (!sid) continue;
         const slug = r.slug;

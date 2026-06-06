@@ -88,7 +88,7 @@ export interface LiveSessionViewApi {
   vakka_session_id: string | null;
   cse_id: string | null;
   origin: "vakka" | "external";
-  transport: "wrapper" | "rc" | "cli";
+  transport: "wrapper" | "rc" | "cli" | "pty";
   status: string;
   status_verb: "running" | "awaiting permission" | "awaiting input" | "starting";
   permission_pending: boolean;

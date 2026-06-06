@@ -107,7 +107,7 @@ function LiveCard({ row }: { row: LiveSessionView }) {
   const nav = useNav();
   const [showAdopt, setShowAdopt] = useState(false);
   const onClick = () => {
-    if (row.transport === "wrapper" && row.slug && row.vakka_session_id) {
+    if ((row.transport === "wrapper" || row.transport === "pty") && row.slug && row.vakka_session_id) {
       nav.goSession(row.slug, row.vakka_session_id);
       return;
     }
@@ -130,7 +130,7 @@ function LiveCard({ row }: { row: LiveSessionView }) {
     }
   };
 
-  const badgeKind = row.transport === "wrapper" ? "vk" : "cli";
+  const badgeKind = row.transport === "wrapper" || row.transport === "pty" ? "vk" : "cli";
 
   return (
     <>
