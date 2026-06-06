@@ -73,7 +73,9 @@ if (!DISABLED && isClaude) {
               emit(dec.decode(value));
             }
           } finally {
-            try { reader.releaseLock(); } catch {}
+            try {
+              reader.releaseLock();
+            } catch {}
           }
         })().catch(() => {});
       } catch {}
