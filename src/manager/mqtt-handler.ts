@@ -17,6 +17,7 @@ import {
 import { logger } from "../shared/logger.js";
 import { normalizeSdkEnvelope } from "./message-normalizer.js";
 import { rowToNormalizedMessage } from "./chat-message-projection.js";
+import { ptyRegistry } from "./pty-spawn.js";
 import type {
   EnvelopeSubtopic,
   NormalizedMessage,
@@ -95,6 +96,27 @@ export function setupManagerMQTTHandler(
     const sessionId = extractSessionId(topic);
     const subtopic = extractSubtopic(topic);
     if (!sessionId || !subtopic) return;
+
+    // PTY byte channel (pty-spawned mode). pty-in is RAW bytes (not JSON), so
+    // it must be handled before the JSON.parse below. Both write to the owned
+    // PTY handle in ptyRegistry.
+    if (subtopic === "pty-in") {
+      const handle = ptyRegistry.get(sessionId);
+      if (handle) handle.writeInput(payload.toString("binary"));
+      return;
+    }
+    if (subtopic === "pty-resize") {
+      const handle = ptyRegistry.get(sessionId);
+      if (handle) {
+        try {
+          const { cols, rows } = JSON.parse(payload.toString());
+          if (Number.isFinite(cols) && Number.isFinite(rows)) handle.resize(cols, rows);
+        } catch {
+          /* ignore malformed resize */
+        }
+      }
+      return;
+    }
 
     // Empty payload on `hello` is a wrapper signalling end-of-session
     // (clearing its retained value). Nothing to record.
