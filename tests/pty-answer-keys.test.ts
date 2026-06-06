@@ -36,4 +36,18 @@ describe("answerToKeys", () => {
   test("throws on chosenIndex out of range", () => {
     expect(() => answerToKeys({ kind: "select", options: ["x"], chosenIndex: 5 })).toThrow();
   });
+
+  test("multi-select: single non-leading index navigates then toggles", () => {
+    expect(answerToKeys({ kind: "multiselect", options: ["a", "b", "c"], chosenIndexes: [1] }))
+      .toEqual(["\x1b[B", " ", "\r"]);
+  });
+
+  test("multi-select: first index only toggles, no navigation", () => {
+    expect(answerToKeys({ kind: "multiselect", options: ["a", "b", "c"], chosenIndexes: [0] }))
+      .toEqual([" ", "\r"]);
+  });
+
+  test("multi-select: throws on out-of-range index", () => {
+    expect(() => answerToKeys({ kind: "multiselect", options: ["a", "b"], chosenIndexes: [5] })).toThrow();
+  });
 });

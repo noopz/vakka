@@ -22,6 +22,11 @@ export function answerToKeys(answer) {
     case "multiselect": {
       const { options, chosenIndexes } = answer;
       const want = new Set(chosenIndexes);
+      for (const idx of want) {
+        if (idx < 0 || idx >= options.length) {
+          throw new Error(`chosenIndex ${idx} out of range for ${options.length} options`);
+        }
+      }
       const keys = [];
       for (let i = 0; i < options.length; i++) {
         if (want.has(i)) keys.push(SPACE);
@@ -42,7 +47,7 @@ export function answerToKeys(answer) {
 }
 
 // Move down only while there is still a wanted index after position i.
-function hasRemaining(want, i, len) {
-  for (let j = i + 1; j < len; j++) if (want.has(j)) return true;
+function hasRemaining(want, i, optionCount) {
+  for (let j = i + 1; j < optionCount; j++) if (want.has(j)) return true;
   return false;
 }
