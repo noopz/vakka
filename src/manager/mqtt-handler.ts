@@ -236,6 +236,25 @@ export function handleEnvelope(
         { kind: "user", id: String(dbId), text, timestamp: Date.now() },
       ]);
     }
+
+    // pty-spawned: the prompt typed in the vakka chat box must be written to
+    // the real claude's PTY stdin (there is no wrapper to consume `input`).
+    // The HTTP handler already persisted the user row via
+    // persistAndBroadcastUserText, so we only drive the PTY here (no re-insert).
+    // source "rc-attached"/"rc-attached-user" are RC paths and handled above.
+    // Images are not supported into a PTY (the real claude CLI takes text); they
+    // are silently ignored for pty-spawned in v1 — the text still goes through.
+    if (typeof data?.text === "string" && data?.source !== "rc-attached" && data?.source !== "rc-attached-user") {
+      const session = getSession(db, sessionId);
+      if (session?.control_mode === "pty-spawned") {
+        const handle = ptyRegistry.get(sessionId);
+        if (handle) {
+          handle.writeInput(`${data.text}\r`);
+          logger.info("mqtt-handler", `[${sessionId.slice(0, 8)}] pty input → ${data.text.length} chars`);
+        }
+      }
+    }
+
     updateSessionActivity(db, sessionId);
     return;
   }
