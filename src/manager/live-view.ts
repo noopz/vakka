@@ -4,7 +4,8 @@
 //   liveProcesses ⨝ activeSessions ⨝ external-jsonl
 // with one authoritative LiveSessionView[] feed.
 //
-// v1 invariant (strict): origin === "vakka" ⇔ transport === "wrapper".
+// invariant: origin === "vakka" ⇒ transport is "wrapper" (sdk-wrapper) or
+// "pty" (pty-spawned, the real claude in a PTY). External rows use "rc"/"cli".
 // CC manifests carry the `claude` child PID, not the Vakka wrapper Bun PID,
 // so a pid-join cannot detect RC-on-Vakka. All RC rows emit origin:"external".
 //
@@ -164,7 +165,7 @@ export async function buildLiveView(args: BuildLiveViewArgs): Promise<LiveSessio
       vakka_session_id: s.id,
       cse_id: null,
       origin: "vakka",
-      transport: "wrapper",
+      transport: s.control_mode === "pty-spawned" ? "pty" : "wrapper",
       status: s.status,
       status_verb: vakkaStatusVerb(s.status),
       permission_pending: s.status === "waiting_permission",

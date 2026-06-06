@@ -84,7 +84,7 @@ export interface SessionRow {
   cost_usd: number;
   created_at: string;
   last_activity: string;
-  control_mode: "sdk-wrapper" | "rc-attached" | "rc-spawned";
+  control_mode: "sdk-wrapper" | "rc-attached" | "rc-spawned" | "pty-spawned";
 }
 
 export interface MessageRow {
@@ -102,7 +102,7 @@ export interface MessageRow {
 // See ~/.claude/plans/rippling-soaring-treehouse.md.
 
 export type LiveOrigin = "vakka" | "external";
-export type LiveTransport = "wrapper" | "rc" | "cli";
+export type LiveTransport = "wrapper" | "rc" | "cli" | "pty";
 export type LiveStatusVerb = "running" | "awaiting permission" | "awaiting input" | "starting";
 
 export interface LiveSessionView {
@@ -112,7 +112,8 @@ export interface LiveSessionView {
   cse_id: string | null;
 
   // Classification — two orthogonal axes.
-  // v1 invariant: origin === "vakka" ⇔ transport === "wrapper".
+  // invariant: origin === "vakka" ⇒ transport is "wrapper" (sdk-wrapper) or
+  // "pty" (pty-spawned, the real claude in a PTY). External rows use "rc"/"cli".
   origin: LiveOrigin;
   transport: LiveTransport;
   status: SessionStatus | string;
