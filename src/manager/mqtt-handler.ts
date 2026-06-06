@@ -12,12 +12,14 @@ import {
   updateChatMessageStatus,
   getToolUseByCorrelationId,
   getPromptCardIdByToolUseId,
+  getPromptCardByToolUseId,
   getChatMessages,
+  getSession,
 } from "../db/queries.js";
 import { logger } from "../shared/logger.js";
 import { normalizeSdkEnvelope } from "./message-normalizer.js";
 import { rowToNormalizedMessage } from "./chat-message-projection.js";
-import { ptyRegistry } from "./pty-spawn.js";
+import { ptyRegistry, cardAnswerToKeystrokes } from "./pty-spawn.js";
 import type {
   EnvelopeSubtopic,
   NormalizedMessage,
@@ -150,6 +152,39 @@ export function handleEnvelope(
   const broadcastChatMessages = (sid: string, messages: NormalizedMessage[]): void => {
     if (!mqttClient || messages.length === 0) return;
     mqttClient.publish(topics(sid).chatMessages, JSON.stringify(messages));
+  };
+
+  // pty-spawned: translate the user's answer into keystrokes for claude's
+  // native Ink prompt and write them to the owned PTY. No-op for other control
+  // modes (the wrapper handles those). claude's prompt is already rendered and
+  // waiting by the time the user answers, so we write immediately (no
+  // wait-for-ready). On unmappable answers we log and do nothing — claude stays
+  // waiting and the user can fall back to the terminal escape hatch.
+  const drivePtyAnswer = (
+    toolUseId: unknown,
+    response: { answer?: unknown; decision?: unknown },
+  ): void => {
+    if (typeof toolUseId !== "string" || !toolUseId) return;
+    const session = getSession(db, sessionId);
+    if (session?.control_mode !== "pty-spawned") return;
+    const card = getPromptCardByToolUseId(db, sessionId, toolUseId);
+    if (!card) return;
+    const keys = cardAnswerToKeystrokes(card, response);
+    if (keys == null) {
+      logger.warn(
+        "mqtt-handler",
+        `[${sessionId.slice(0, 8)}] pty answer could not be mapped to keystrokes (card.kind=${card.kind})`,
+      );
+      return;
+    }
+    const handle = ptyRegistry.get(sessionId);
+    if (handle) {
+      handle.writeInput(keys);
+      logger.info(
+        "mqtt-handler",
+        `[${sessionId.slice(0, 8)}] pty answer → ${JSON.stringify(keys)} for ${toolUseId}`,
+      );
+    }
   };
   // ── Side-effect-only subtopics ─────────────────────────────────────────
 
@@ -303,6 +338,7 @@ export function handleEnvelope(
         rebroadcastById(db, sessionId, updatedId, broadcastChatMessages);
       }
     }
+    drivePtyAnswer(toolUseId, { decision });
     return;
   }
 
@@ -347,6 +383,7 @@ export function handleEnvelope(
         `[${sessionId.slice(0, 8)}] question response NOT persisted (questionId=${questionId ?? "∅"} toolUseId=${toolUseId ?? "∅"}) — row will reappear on refresh`,
       );
     }
+    drivePtyAnswer(toolUseId, { answer });
     return;
   }
 }

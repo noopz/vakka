@@ -462,6 +462,34 @@ export function getPromptCardIdByToolUseId(
   return row?.id ?? null;
 }
 
+/**
+ * Fetch a prompt-card row's kind + parsed payload by tool_use_id, so the
+ * pty-spawned answer-routing path can read the stored questions/options that
+ * the *_response MQTT payload does not carry. Mirrors getPromptCardIdByToolUseId.
+ */
+export function getPromptCardByToolUseId(
+  db: Database,
+  sessionId: string,
+  toolUseId: string,
+): { kind: string; payload: Record<string, unknown> } | null {
+  const row = db
+    .query(
+      `SELECT kind, payload_json FROM chat_messages
+       WHERE session_id = ?1 AND tool_use_id = ?2
+         AND kind IN ('question', 'permission_request', 'plan_proposal')
+       ORDER BY id DESC LIMIT 1`,
+    )
+    .get(sessionId, toolUseId) as { kind: string; payload_json: string | null } | null;
+  if (!row) return null;
+  let payload: Record<string, unknown> = {};
+  try {
+    payload = row.payload_json ? JSON.parse(row.payload_json) : {};
+  } catch {
+    /* leave empty */
+  }
+  return { kind: row.kind, payload };
+}
+
 export function getToolUseByCorrelationId(
   db: Database,
   toolUseId: string,

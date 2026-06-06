@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { MqttClient } from "mqtt";
 import { copyMessages, createSession, getActiveSessions, updateSessionPid } from "../db/queries.js";
 import { logger } from "../shared/logger.js";
+import { answerToKeys } from "../agent/pty-answer-keys.js";
 
 // The only subtopics the pty preload is allowed to publish to. Prevents a
 // local process from POSTing to sensitive topics (input/kill/status/etc.).
@@ -175,6 +176,50 @@ export function handleSpawnPtyClaude(
     "pty-spawn",
     `pty-spawned session ${sessionId} for ${projectPath} (PID ${handle.pid})`,
   );
+}
+
+// Translate a stored prompt card + the user's response into the PTY keystroke
+// string that satisfies claude's native prompt. Returns null if it can't map
+// (caller then does nothing — claude stays waiting, user can use the terminal
+// escape hatch). `card` = { kind, payload } from getPromptCardByToolUseId.
+// `response` = the MQTT *_response data ({answer?, decision?}).
+export function cardAnswerToKeystrokes(
+  card: { kind: string; payload: Record<string, unknown> },
+  response: { answer?: unknown; decision?: unknown },
+): string | null {
+  if (card.kind === "question") {
+    const questions = Array.isArray(card.payload.questions) ? card.payload.questions : [];
+    const q = questions[0] as { options?: unknown } | undefined;
+    const options = Array.isArray(q?.options)
+      ? q.options.map((o) => String((o as { label?: unknown } | null)?.label ?? o))
+      : [];
+    const ans = response.answer;
+    // multi-select: answer is an array of labels
+    if (Array.isArray(ans)) {
+      const chosenIndexes = ans
+        .map((label) => options.indexOf(String(label)))
+        .filter((i) => i >= 0);
+      if (chosenIndexes.length === 0) return null;
+      return answerToKeys({ kind: "multiselect", options, chosenIndexes }).join("");
+    }
+    const label = ans == null ? "" : String(ans);
+    const idx = options.indexOf(label);
+    if (idx >= 0) return answerToKeys({ kind: "select", options, chosenIndex: idx }).join("");
+    // free-text "Other" answer not among options
+    if (label) return answerToKeys({ kind: "text", text: label }).join("");
+    return null;
+  }
+  if (card.kind === "plan_proposal") {
+    const decision = response.decision;
+    const accept = decision === "allow" || decision === "allow_always";
+    return answerToKeys({ kind: "plan", accept }).join("");
+  }
+  if (card.kind === "permission_request") {
+    const decision = response.decision;
+    const allow = decision === "allow" || decision === "allow_always";
+    return answerToKeys({ kind: "permission", allow }).join("");
+  }
+  return null;
 }
 
 // Resolve a claude OS PID to the vakka session id (pty-spawned sessions only).
