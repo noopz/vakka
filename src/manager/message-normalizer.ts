@@ -121,6 +121,11 @@ export function cleanCommandText(raw: unknown): string | null {
 // Helpers
 // ──────────────────────────────────────────────────────────────────────────
 
+// Tool output is stored RAW (including any ANSI color/cursor codes emitted by
+// tools that detect the real PTY — eza, ls --color, git, etc.). The frontend
+// (tool-result-block) parses ANSI into themed color spans at render time and
+// strips it for collapsed previews. Storing raw preserves color fidelity; the
+// only consumer of `.output` is ToolResultBlock.
 function extractToolResultOutput(content: unknown): string {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {

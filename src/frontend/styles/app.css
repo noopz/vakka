@@ -31,3 +31,16 @@
 @import "./parts/scrollbar.css";
 @import "./parts/context-panel.css";
 @import "./parts/demo-mode.css";
+
+/* Symbols-only Nerd Font: provides the Private-Use-Area glyphs (file-type
+   icons, etc.) that tools like eza/ls --color emit. Self-hosted from public/.
+   Must follow all @import rules (CSS requires @import precede other rules).
+   Per-glyph fallback: text stays on JetBrains Mono; only PUA codepoints in the
+   Nerd Font ranges resolve here. */
+@font-face {
+  font-family: "Symbols Nerd Font";
+  src: url("/fonts/SymbolsNerdFont-Regular.ttf") format("truetype");
+  font-weight: normal;
+  font-style: normal;
+  font-display: swap;
+}

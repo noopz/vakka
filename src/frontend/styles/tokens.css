@@ -102,7 +102,7 @@
   --message-gap: 4px;
 
   /* Fonts */
-  --font-mono: "JetBrainsMono Nerd Font", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-  --font-sans: "JetBrainsMono Nerd Font", "JetBrains Mono", monospace;
+  --font-mono: "JetBrainsMono Nerd Font", "JetBrains Mono", "Symbols Nerd Font", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: "JetBrainsMono Nerd Font", "JetBrains Mono", "Symbols Nerd Font", monospace;
   --font-serif: "Instrument Serif", "Times New Roman", Georgia, serif;
 }
