@@ -17,7 +17,7 @@ import {
   copyMessages,
 } from "../db/queries.js";
 import { spawnAgent, spawnRcClaude, killAgent, healthCheck } from "./spawner.js";
-import { handleSpawnPtyClaude } from "./pty-spawn.js";
+import { handleSpawnPtyClaude, startPtyIngestServer } from "./pty-spawn.js";
 import { awaitManifestForPid } from "./rc-attached.js";
 import { setupManagerMQTTHandler } from "./mqtt-handler.js";
 import { shutdown, setRestarting } from "./shutdown.js";
@@ -66,6 +66,9 @@ mqttClient.on("error", (err) => {
 // 5. Periodic health check — mark dead sessions as failed, run every 30s.
 //    Initial sweep is replaced by reconcileOnStartup below (gated on subs).
 const healthCheckTimer = setInterval(() => healthCheck(db), 30_000);
+
+// Localhost ingest sink for cc-pty-preload streamed events (PID→session→MQTT).
+const ptyIngestServer = startPtyIngestServer(db, mqttClient);
 
 // ── Command handling ─────────────────────────────────────────────────
 
@@ -610,7 +613,7 @@ function handleRestartManager(commandId: string, _data: Record<string, any>): vo
   const begin = () => {
     if (dispatched) return;
     dispatched = true;
-    shutdown("RESTART", { db, mqttClient, healthCheckTimer });
+    shutdown("RESTART", { db, mqttClient, healthCheckTimer, ptyIngestServer });
   };
   mqttClient.publish(
     commandTopics.response,
@@ -624,7 +627,7 @@ function handleRestartManager(commandId: string, _data: Record<string, any>): vo
 
 // ── Graceful shutdown ────────────────────────────────────────────────
 
-const shutdownDeps = { db, mqttClient, healthCheckTimer };
+const shutdownDeps = { db, mqttClient, healthCheckTimer, ptyIngestServer };
 
 process.on("SIGTERM", () => shutdown("SIGTERM", shutdownDeps));
 process.on("SIGINT", () => shutdown("SIGINT", shutdownDeps));

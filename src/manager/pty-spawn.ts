@@ -1,7 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { mkdirSync, openSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { copyMessages, createSession, updateSessionPid } from "../db/queries.js";
+import type { MqttClient } from "mqtt";
+import { copyMessages, createSession, getActiveSessions, updateSessionPid } from "../db/queries.js";
 import { logger } from "../shared/logger.js";
 
 export interface PtyClaudeConfig {
@@ -170,4 +171,55 @@ export function handleSpawnPtyClaude(
     "pty-spawn",
     `pty-spawned session ${sessionId} for ${projectPath} (PID ${handle.pid})`,
   );
+}
+
+// Resolve a claude OS PID to the vakka session id (pty-spawned sessions only).
+export function resolvePidToSession(db: Database, pid: number): string | null {
+  for (const s of getActiveSessions(db)) {
+    if (s.pid === pid && s.control_mode === "pty-spawned") return s.id;
+  }
+  return null;
+}
+
+export interface PtyIngestServer {
+  stop: () => void;
+}
+
+// Localhost HTTP sink the cc-pty-preload posts streamed events to. The preload
+// knows only its OS PID; we resolve PID→sessionId and republish the body onto
+// the normal per-session MQTT subtopic, so the existing mqtt-handler →
+// normalizer → chat_messages pipeline ingests it unchanged.
+export function startPtyIngestServer(
+  db: Database,
+  mqttClient: MqttClient,
+  port = 4317,
+): PtyIngestServer {
+  const server = Bun.serve({
+    port,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      const m = new URL(req.url).pathname.match(/^\/pty-ingest\/(\d+)\/([a-z_]+)$/);
+      if (!m || req.method !== "POST") return new Response("not found", { status: 404 });
+      const pid = Number(m[1]);
+      const subtopic = m[2]; // "output" | "permission" | "question"
+      const sessionId = resolvePidToSession(db, pid);
+      if (!sessionId) return new Response("no session", { status: 404 });
+      const bodyText = await req.text();
+      mqttClient.publish(`vakka/sessions/${sessionId}/${subtopic}`, bodyText);
+      return new Response("ok");
+    },
+    error() {
+      return new Response("ingest error", { status: 500 });
+    },
+  });
+  logger.info("pty-spawn", `PTY ingest server listening on 127.0.0.1:${port}`);
+  return {
+    stop: () => {
+      try {
+        server.stop(true);
+      } catch {
+        /* already stopped */
+      }
+    },
+  };
 }
