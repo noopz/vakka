@@ -7,9 +7,9 @@
 import { SseParser } from "./sse-parser.js";
 import { StreamDecoder } from "./stream-decode.js";
 
-// Pure: map one SSE event to an output message (or null if not row-producing).
-// We pass SDK-shaped messages through; normalizeSdkEnvelope already understands
-// the streaming envelope types it cares about and returns [] for the rest.
+// Pure: returns the raw parsed SSE data (the SDK-stream envelope object) or
+// null for unframed/dataless events. Filtering of non-row-producing types is
+// done downstream by normalizeSdkEnvelope, not here.
 export function sseEventToOutputMessage(evt) {
   if (!evt?.data) return null;
   return evt.data; // data is already the {type, ...} SDK-stream shape
@@ -18,6 +18,7 @@ export function sseEventToOutputMessage(evt) {
 const DISABLED = process.env.VAKKA_DISABLE_PTY_PRELOAD === "1";
 const isClaude =
   typeof process.execPath === "string" && process.execPath.includes("/claude/versions/");
+// Default port is a placeholder; Task 10 owns the real ingest server.
 const INGEST = (process.env.VAKKA_PTY_INGEST_URL || "http://127.0.0.1:4317").replace(/\/+$/, "");
 const PID = process.pid;
 
@@ -33,6 +34,7 @@ if (!DISABLED && isClaude) {
           ? input.url
           : String(input?.url ?? input);
 
+  // Failures are swallowed — the tap is passive; a down ingest server must never affect claude's real fetch.
   const post = (path, body) => {
     try {
       origFetch
@@ -55,13 +57,23 @@ if (!DISABLED && isClaude) {
           const reader = clone.body.getReader();
           const dec = new StreamDecoder();
           const parser = new SseParser();
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            for (const evt of parser.push(dec.decode(value))) {
+          const emit = (text) => {
+            for (const evt of parser.push(text)) {
               const msg = sseEventToOutputMessage(evt);
               if (msg) post(`/pty-ingest/${PID}/output`, msg);
             }
+          };
+          try {
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) {
+                emit(dec.decode()); // flush any incomplete trailing UTF-8
+                break;
+              }
+              emit(dec.decode(value));
+            }
+          } finally {
+            try { reader.releaseLock(); } catch {}
           }
         })().catch(() => {});
       } catch {}

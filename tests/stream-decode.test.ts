@@ -37,4 +37,12 @@ describe("StreamDecoder", () => {
     const b = d.decode(bytes.slice(2));
     expect(a + b).toBe("🎉");
   });
+
+  test("decode() with no args flushes a buffered incomplete sequence", () => {
+    const d = new StreamDecoder();
+    const out = d.decode(new Uint8Array([0xe2, 0x96])); // first 2 of 3 bytes of "▛"
+    const flushed = d.decode(); // flush — emits replacement char for the incomplete tail
+    expect(out).toBe(""); // nothing emitted yet (incomplete)
+    expect(flushed.length).toBeGreaterThan(0); // flush emits the replacement char
+  });
 });

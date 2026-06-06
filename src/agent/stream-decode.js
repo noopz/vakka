@@ -5,10 +5,9 @@ export class StreamDecoder {
   constructor() { this._dec = new TextDecoder("utf-8"); }
   decode(chunk) {
     if (typeof chunk === "string") return chunk;
+    if (chunk === undefined) return this._dec.decode(); // flush: emit any buffered partial bytes
     return this._dec.decode(chunk, { stream: true });
   }
 
-  // NOTE: when a future caller (e.g. the PTY terminal path) needs to drain
-  // incomplete trailing bytes at stream end, add a flush() that calls
-  // this._dec.decode() with no args. Not added now — no current caller needs it (YAGNI).
+  // decode() with no args flushes buffered bytes (used at stream end).
 }
