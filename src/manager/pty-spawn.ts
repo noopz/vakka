@@ -189,6 +189,13 @@ export function cardAnswerToKeystrokes(
 ): string | null {
   if (card.kind === "question") {
     const questions = Array.isArray(card.payload.questions) ? card.payload.questions : [];
+    if (questions.length > 1) {
+      // v1 limitation: multi-question AskUserQuestion is not driven via keystroke
+      // injection (we'd only answer the first). Return null so the answer isn't
+      // partially injected; the user can complete it via the terminal escape hatch.
+      // TODO(pty multi-question): map answers for all questions if CC ever emits >1.
+      return null;
+    }
     const q = questions[0] as { options?: unknown } | undefined;
     const options = Array.isArray(q?.options)
       ? q.options.map((o) => String((o as { label?: unknown } | null)?.label ?? o))

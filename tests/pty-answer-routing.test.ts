@@ -43,4 +43,11 @@ describe("cardAnswerToKeystrokes", () => {
     const card = { kind: "question", payload: { questions: [{ options: [{ label: "Red" }] }] } };
     expect(cardAnswerToKeystrokes(card, { answer: [] })).toBeNull();
   });
+  test("multi-question AskUserQuestion → null (v1 limitation, not partially injected)", () => {
+    const card = { kind: "question", payload: { questions: [
+      { options: [{ label: "Red" }, { label: "Green" }] },
+      { options: [{ label: "Yes" }, { label: "No" }] },
+    ] } };
+    expect(cardAnswerToKeystrokes(card, { answer: "Red" })).toBeNull();
+  });
 });
