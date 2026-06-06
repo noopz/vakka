@@ -29,4 +29,10 @@ describe("SseParser", () => {
     // No `event:`/`data:` framing → treated as raw; returned with event:null and raw string
     expect(out).toEqual([{ event: null, data: null, raw: '{"error":{"message":"bedrock error"}}' }]);
   });
+
+  test("event with no data line yields data:null (e.g. message_stop)", () => {
+    const p = new SseParser();
+    const out = p.push("event: message_stop\n\n");
+    expect(out).toEqual([{ event: "message_stop", data: null }]);
+  });
 });
