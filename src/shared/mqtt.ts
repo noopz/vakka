@@ -19,6 +19,9 @@ export function topics(sessionId: string) {
     hello: `${base}/hello`,
     mode: `${base}/mode`,
     chatMessages: `${base}/chat_messages`,
+    ptyIn: `${base}/pty-in`,
+    ptyOut: `${base}/pty-out`,
+    ptyResize: `${base}/pty-resize`,
   };
 }
 
@@ -35,6 +38,8 @@ export const managerTopics = {
   interrupt: "vakka/sessions/+/interrupt",
   context: "vakka/sessions/+/context",
   hello: "vakka/sessions/+/hello",
+  ptyIn: "vakka/sessions/+/pty-in",
+  ptyResize: "vakka/sessions/+/pty-resize",
 };
 
 // Command topics
