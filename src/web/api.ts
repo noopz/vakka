@@ -713,6 +713,24 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
           // us which path ran.
           const resumedId: string = data.sessionId ?? sessionId;
           if (resumedId !== sessionId) {
+            // A new id means either rc-spawned (CC mints a fresh cseId) or
+            // pty-spawned (handleSpawnPtyClaude mints a new vakka id). Both
+            // wrote their session row (with control_mode) to the DB *before*
+            // publishing this resume response, so the row is already readable.
+            // pty-spawned sessions are never in the rc registry, so polling
+            // getRcSession for them would just time out and drop the prompt —
+            // short-circuit straight to the input-topic delivery instead.
+            const resumedSession = queries.getSession(db, resumedId);
+            if (resumedSession?.control_mode === "pty-spawned") {
+              const t = topics(resumedId);
+              mqttClient.publish(t.input, JSON.stringify({ text, images }));
+              logger.info(
+                "api",
+                `[${sessionId.slice(0, 8)}] auto-resumed as new session ${resumedId.slice(0, 8)} (pty-spawned) — user: "${text.slice(0, 100)}"`,
+              );
+              res.json({ ok: true, sessionId: resumedId, resumed: true });
+              return;
+            }
             // rc-spawned resume: deliver the buffered input down the relay to
             // the new CC instance, then hand the new id back so the frontend
             // re-targets its chat tab.
@@ -748,9 +766,14 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
                   `[${sessionId.slice(0, 8)}] auto-resumed as rc-spawned ${resumedId.slice(0, 8)} — user: "${text.slice(0, 100)}"`,
                 );
               } else {
-                logger.warn(
+                // Not an rc session (e.g. pty-spawned, which also resumes under
+                // a new id). Deliver the buffered prompt via the input topic;
+                // the manager's input handler writes it to the new PTY's stdin.
+                const t = topics(resumedId);
+                mqttClient.publish(t.input, JSON.stringify({ text, images }));
+                logger.info(
                   "api",
-                  `[${resumedId.slice(0, 8)}] rc-spawned resume is up but relay never registered it — first message not delivered`,
+                  `[${sessionId.slice(0, 8)}] auto-resumed as new session ${resumedId.slice(0, 8)} (non-rc) — user: "${text.slice(0, 100)}"`,
                 );
               }
               res.json({ ok: true, sessionId: resumedId, resumed: true });
