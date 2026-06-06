@@ -54,22 +54,22 @@ export class ToolUseAccumulator {
   }
 }
 
-// Classify a completed tool_use into a card subtopic + payload, or null.
+// Classify a completed tool_use into a card envelope (subtopic + payload), or
+// null. The payload matches what normalizePermission() consumes on the
+// `permission` subtopic: { tool, input, toolUseId }. normalizePermission then
+// dispatches AskUserQuestion → kind:"question" and ExitPlanMode →
+// kind:"plan_proposal" rows. Posting the SDK tool_use input verbatim means the
+// existing normalizer extracts questions/plan correctly and records toolUseId
+// (needed to match the answer back in Task 13).
 export function toolUseToCardEnvelope(tu) {
   if (!tu) return null;
-  if (tu.name === "AskUserQuestion") {
+  if (tu.name === "AskUserQuestion" || tu.name === "ExitPlanMode") {
     return {
-      subtopic: "question",
-      payload: { tool_use_id: tu.id, questions: tu.input?.questions ?? [] },
+      subtopic: "permission",
+      payload: { tool: tu.name, input: tu.input ?? {}, toolUseId: tu.id },
     };
   }
-  if (tu.name === "ExitPlanMode") {
-    return {
-      subtopic: "question",
-      payload: { tool_use_id: tu.id, plan: tu.input?.plan ?? "", kind: "plan" },
-    };
-  }
-  return null; // permission-gated tools handled in a later iteration
+  return null; // permission-gated tools (Bash/Edit) handled in a later iteration
 }
 
 const DISABLED = process.env.VAKKA_DISABLE_PTY_PRELOAD === "1";

@@ -31,17 +31,19 @@ describe("ToolUseAccumulator", () => {
 });
 
 describe("toolUseToCardEnvelope", () => {
-  test("AskUserQuestion → question subtopic with questions", () => {
+  test("AskUserQuestion → permission subtopic with {tool,input,toolUseId} (normalizePermission shape)", () => {
     const env = toolUseToCardEnvelope({ id: "tu_1", name: "AskUserQuestion", input: { questions: [{ question: "q", options: [{ label: "A" }] }] } });
-    expect(env.subtopic).toBe("question");
-    expect(env.payload.tool_use_id).toBe("tu_1");
-    expect(env.payload.questions[0].options[0].label).toBe("A");
+    expect(env.subtopic).toBe("permission");
+    expect(env.payload.tool).toBe("AskUserQuestion");
+    expect(env.payload.toolUseId).toBe("tu_1");
+    expect(env.payload.input.questions[0].options[0].label).toBe("A");
   });
-  test("ExitPlanMode → question subtopic with plan + kind", () => {
+  test("ExitPlanMode → permission subtopic with {tool,input,toolUseId}", () => {
     const env = toolUseToCardEnvelope({ id: "tu_2", name: "ExitPlanMode", input: { plan: "the plan" } });
-    expect(env.subtopic).toBe("question");
-    expect(env.payload.kind).toBe("plan");
-    expect(env.payload.plan).toBe("the plan");
+    expect(env.subtopic).toBe("permission");
+    expect(env.payload.tool).toBe("ExitPlanMode");
+    expect(env.payload.toolUseId).toBe("tu_2");
+    expect(env.payload.input.plan).toBe("the plan");
   });
   test("a normal tool (Bash) → null (no card)", () => {
     expect(toolUseToCardEnvelope({ id: "x", name: "Bash", input: { command: "ls" } })).toBeNull();
