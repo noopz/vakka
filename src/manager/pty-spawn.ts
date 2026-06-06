@@ -1,10 +1,5 @@
 import { openSync, writeSync } from "node:fs";
-import { join } from "node:path";
 import { logger } from "../shared/logger.js";
-
-// VAKKA_ROOT derivation mirrors spawner.ts (import.meta.dir minus /src/manager),
-// with VAKKA_ROOT env taking precedence as in config.ts.
-const VAKKA_ROOT = process.env.VAKKA_ROOT ?? import.meta.dir.replace("/src/manager", "");
 
 export interface PtyClaudeConfig {
   projectPath: string;
@@ -44,8 +39,7 @@ export function spawnPtyClaude(
   config: PtyClaudeConfig & { logPath: string; cols?: number; rows?: number },
   onData: (chunk: Uint8Array | string) => void,
 ): PtyHandle {
-  const PRELOAD = config.preloadPath || join(VAKKA_ROOT, "src", "agent", "cc-pty-preload.js");
-  const { cmd, env } = buildPtyClaudeArgs({ ...config, preloadPath: PRELOAD });
+  const { cmd, env } = buildPtyClaudeArgs(config);
   const logFd = openSync(config.logPath, "w");
 
   const proc = Bun.spawn(cmd, {
@@ -57,6 +51,8 @@ export function spawnPtyClaude(
       name: "xterm-256color",
       data(_t: unknown, chunk: Uint8Array | string) {
         try {
+          // Best-effort decode for the debug log only; the real consumer gets
+          // the raw chunk via onData and decodes with StreamDecoder.
           const s = typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk);
           writeSync(logFd, s);
         } catch {
