@@ -19,7 +19,8 @@ import {
 import { logger } from "../shared/logger.js";
 import { normalizeSdkEnvelope } from "./message-normalizer.js";
 import { rowToNormalizedMessage } from "./chat-message-projection.js";
-import { ptyRegistry, cardAnswerToKeystrokes } from "./pty-spawn.js";
+import { ptyRegistry, cardAnswerToKeystrokes, getPtyState } from "./pty-spawn.js";
+import { driveContext, getLastUsage, recordFetchTapUsage } from "./context-driver.js";
 import type {
   EnvelopeSubtopic,
   NormalizedMessage,
@@ -115,6 +116,29 @@ export function setupManagerMQTTHandler(
           if (Number.isFinite(cols) && Number.isFinite(rows)) handle.resize(cols, rows);
         } catch {
           /* ignore malformed resize */
+        }
+      }
+      return;
+    }
+
+    // context_request (pty-spawned only). The body may be JSON ("{}") or empty,
+    // so handle it before JSON.parse below. For pty-spawned sessions the manager
+    // drives /context in the owned PTY; for every other control_mode the
+    // sdk-wrapper consumes context_request on its own broker connection, so the
+    // manager must NOT touch it (the control_mode guard keeps the paths disjoint).
+    if (subtopic === "context_request") {
+      const session = getSession(db, sessionId);
+      if (session?.control_mode === "pty-spawned") {
+        const handle = ptyRegistry.get(sessionId);
+        if (handle) {
+          // Fire-and-forget; driveContext never throws into the caller.
+          void driveContext(sessionId, {
+            writeInput: (s) => handle.writeInput(s),
+            getPtyState,
+            getLastUsage,
+            publish: (t, p) => mqttClient.publish(t, p),
+            topicFor: (sid) => ({ context: topics(sid).context, commands: topics(sid).commands }),
+          });
         }
       }
       return;
@@ -261,6 +285,11 @@ export function handleEnvelope(
 
   // ── output: handle init/result side-effects, then normalize ────────────
   if (subtopic === "output") {
+    // Capture the most recent fetch-tap usage (assembled assistant envelope
+    // carries message.usage + message.model) so the /context fallback gauge has
+    // a token figure when the render can't be parsed. Defensive: records only
+    // when usage.input_tokens is present.
+    recordFetchTapUsage(sessionId, data);
     const outputType = data?.type;
     if (outputType === "system" && data?.subtype === "init" && typeof data?.session_id === "string") {
       updateSessionSdkId(db, sessionId, data.session_id);

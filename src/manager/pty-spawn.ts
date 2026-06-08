@@ -12,6 +12,7 @@ import {
 } from "../db/queries.js";
 import { logger } from "../shared/logger.js";
 import { answerToKeys } from "../agent/pty-answer-keys.js";
+import { clearFetchTapUsage } from "./context-driver.js";
 
 // The only subtopics the pty preload is allowed to publish to. Prevents a
 // local process from POSTing to sensitive topics (input/kill/status/etc.).
@@ -116,6 +117,30 @@ const PTY_VAKKA_ROOT = process.env.VAKKA_ROOT ?? import.meta.dir.replace("/src/m
 // write keystrokes/resizes to the owned PTY (Task 8).
 export const ptyRegistry = new Map<string, PtyHandle>();
 
+// Per-session rolling output buffer + last-data timestamp. The /context driver
+// snapshots `buf` (to slice out the captured render between inject and dismiss)
+// and reads `lastDataAt` to detect idle/quiet. Date.now() is fine here — this
+// runs in the manager process, not a workflow script.
+const PTY_BUF_CAP = 64 * 1024; // keep only the last ~64KB to avoid unbounded growth
+interface PtyState {
+  buf: string;
+  lastDataAt: number;
+}
+const ptyState = new Map<string, PtyState>();
+const ptyDecoder = new TextDecoder();
+
+export function recordPtyData(sessionId: string, chunk: Uint8Array | string): void {
+  const text = typeof chunk === "string" ? chunk : ptyDecoder.decode(chunk);
+  const prev = ptyState.get(sessionId);
+  let buf = (prev?.buf ?? "") + text;
+  if (buf.length > PTY_BUF_CAP) buf = buf.slice(buf.length - PTY_BUF_CAP);
+  ptyState.set(sessionId, { buf, lastDataAt: Date.now() });
+}
+
+export function getPtyState(sessionId: string): { buf: string; lastDataAt: number } | undefined {
+  return ptyState.get(sessionId);
+}
+
 export interface SpawnPtyDeps {
   db: Database;
   publishResponse: (commandId: string, payload: Record<string, unknown>) => void;
@@ -169,13 +194,20 @@ export function handleSpawnPtyClaude(
       resumeSessionId: data.resumeSessionId as string | undefined,
       forkSession: data.forkSession === true,
     },
-    (chunk) => deps.publishPtyOut(sessionId, chunk),
+    (chunk) => {
+      // Record into the per-session rolling buffer so the /context driver can
+      // snapshot output + detect idle, then forward unchanged to MQTT.
+      recordPtyData(sessionId, chunk);
+      deps.publishPtyOut(sessionId, chunk);
+    },
   );
   ptyRegistry.set(sessionId, handle);
   updateSessionPid(deps.db, sessionId, handle.pid);
 
   handle.exited.finally(() => {
     ptyRegistry.delete(sessionId);
+    ptyState.delete(sessionId);
+    clearFetchTapUsage(sessionId);
     try {
       const s = getSession(deps.db, sessionId);
       // Only transition if still marked live — don't stomp an already-reaped/failed row.

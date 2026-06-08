@@ -1,0 +1,150 @@
+import { parseContext } from "../agent/context-parser.js";
+import { logger } from "../shared/logger.js";
+import type { MQTTContextMessage } from "../shared/types.js";
+import type { SlashCommand } from "../shared/slash-commands.js";
+
+export interface FetchTapUsage {
+  input_tokens?: number;
+  cache_read_input_tokens?: number;
+  cache_creation_input_tokens?: number;
+  model?: string;
+}
+
+const MODEL_MAX: Record<string, number> = {
+  "claude-opus-4-8": 200000,
+};
+const maxFor = (model?: string) => (model && MODEL_MAX[model]) || 200000;
+
+// Pure decision: given the captured /context render and the last-known fetch-tap
+// usage, decide what context + commands to publish. Falls back to a token gauge
+// from usage when the render can't be parsed (ok:false).
+export function contextPublishDecision(
+  captured: string,
+  usage: FetchTapUsage | null,
+): { context: MQTTContextMessage | null; commands: SlashCommand[]; usedFallback: boolean } {
+  const r = parseContext(captured);
+  if (r.ok && r.value) {
+    return { context: r.value.context, commands: r.value.commands, usedFallback: false };
+  }
+  if (usage) {
+    const total =
+      (usage.input_tokens ?? 0) +
+      (usage.cache_read_input_tokens ?? 0) +
+      (usage.cache_creation_input_tokens ?? 0);
+    const max = maxFor(usage.model);
+    const ctx: MQTTContextMessage = {
+      totalTokens: total,
+      maxTokens: max,
+      percentage: max ? Math.round((total / max) * 100) : 0,
+      model: usage.model ?? "",
+      categories: [],
+      mcpTools: [],
+      agents: [],
+    };
+    return { context: ctx, commands: [], usedFallback: true };
+  }
+  return { context: null, commands: [], usedFallback: false };
+}
+
+// ── B2: last fetch-tap usage per session ───────────────────────────────────
+// The cc-pty-preload's StreamAssembler emits an assembled `assistant` envelope
+// carrying `message.usage` (input_tokens, cache_read_input_tokens,
+// cache_creation_input_tokens) and `message.model`. The mqtt-handler `output`
+// branch records the most recent one here so the /context fallback gauge has a
+// token figure even when the render can't be parsed.
+const lastUsage = new Map<string, FetchTapUsage>();
+
+// Defensively extract usage from any output envelope that carries a
+// `usage.input_tokens`. Returns null if the envelope has no usable usage.
+export function recordFetchTapUsage(sessionId: string, data: unknown): void {
+  const d = data as { message?: { usage?: unknown; model?: unknown } } | null | undefined;
+  const usage = d?.message?.usage as Record<string, unknown> | undefined;
+  if (!usage || typeof usage.input_tokens !== "number") return;
+  lastUsage.set(sessionId, {
+    input_tokens: usage.input_tokens,
+    cache_read_input_tokens:
+      typeof usage.cache_read_input_tokens === "number" ? usage.cache_read_input_tokens : 0,
+    cache_creation_input_tokens:
+      typeof usage.cache_creation_input_tokens === "number" ? usage.cache_creation_input_tokens : 0,
+    model: typeof d?.message?.model === "string" ? d.message.model : undefined,
+  });
+}
+
+export function getLastUsage(sessionId: string): FetchTapUsage | undefined {
+  return lastUsage.get(sessionId);
+}
+
+export function clearFetchTapUsage(sessionId: string): void {
+  lastUsage.delete(sessionId);
+}
+
+// ── B3: live drive sequence ─────────────────────────────────────────────────
+const IDLE_MS = 700; // session must be quiet this long before we drive
+const SETTLE_MS = 800; // render is "done" once output is quiet this long
+const DRIVE_TIMEOUT_MS = 6000; // hard cap on the poll loop
+
+// In-flight guard so two context_requests can't drive the same PTY concurrently.
+const inFlight = new Set<string>();
+
+export interface DriveContextDeps {
+  writeInput: (s: string) => void;
+  getPtyState: (sessionId: string) => { buf: string; lastDataAt: number } | undefined;
+  getLastUsage: (sessionId: string) => FetchTapUsage | undefined;
+  publish: (topic: string, payload: string) => void;
+  topicFor: (sessionId: string) => { context: string; commands: string };
+}
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+// Drive `/context` in the owned PTY, capture + dismiss the render, parse it, and
+// publish the rich context + slash-command list (with a token-gauge fallback
+// when parsing fails). Idle-gated so we never drive mid-turn. Never throws into
+// the caller.
+export async function driveContext(sessionId: string, deps: DriveContextDeps): Promise<void> {
+  if (inFlight.has(sessionId)) return; // another drive is already running
+  const st0 = deps.getPtyState(sessionId);
+  if (!st0) return; // no PTY output state — handle gone or never produced output
+  // Idle gate: don't drive while claude is actively streaming.
+  if (Date.now() - st0.lastDataAt <= IDLE_MS) return;
+
+  inFlight.add(sessionId);
+  try {
+    const startLen = st0.buf.length;
+    deps.writeInput("/context\r");
+
+    // Poll until output goes quiet (render settled), or we hit the hard cap.
+    const deadline = Date.now() + DRIVE_TIMEOUT_MS;
+    // Give the inject a beat to start producing before checking quiet.
+    await sleep(SETTLE_MS);
+    while (Date.now() < deadline) {
+      const st = deps.getPtyState(sessionId);
+      if (st && Date.now() - st.lastDataAt > SETTLE_MS) break;
+      await sleep(120);
+    }
+
+    const stFinal = deps.getPtyState(sessionId);
+    const captured = stFinal ? stFinal.buf.slice(startLen) : "";
+
+    // Dismiss the render so the session stays usable (Esc).
+    deps.writeInput("\x1b");
+
+    const { context, commands, usedFallback } = contextPublishDecision(
+      captured,
+      deps.getLastUsage(sessionId) ?? null,
+    );
+    const t = deps.topicFor(sessionId);
+    if (context) deps.publish(t.context, JSON.stringify(context));
+    // Always publish commands (even empty) so the UI clears stale entries.
+    deps.publish(t.commands, JSON.stringify(commands));
+    logger.info(
+      "context-driver",
+      `[${sessionId.slice(0, 8)}] /context driven → ${commands.length} command(s)${
+        usedFallback ? " (fallback gauge)" : ""
+      }${context ? "" : " (no context)"}`,
+    );
+  } catch (err) {
+    logger.warn("context-driver", `[${sessionId.slice(0, 8)}] driveContext failed`, err);
+  } finally {
+    inFlight.delete(sessionId);
+  }
+}

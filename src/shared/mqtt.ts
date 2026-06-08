@@ -43,6 +43,11 @@ export const managerTopics = {
   hello: "vakka/sessions/+/hello",
   ptyIn: "vakka/sessions/+/pty-in",
   ptyResize: "vakka/sessions/+/pty-resize",
+  // context_request: the manager intercepts this only for pty-spawned sessions
+  // (driving /context in the owned PTY). The sdk-wrapper subscribes to the same
+  // topic on its own broker connection and handles its own sessions — the
+  // manager's control_mode guard keeps the two paths disjoint.
+  contextRequest: "vakka/sessions/+/context_request",
 };
 
 // Command topics
