@@ -442,19 +442,30 @@ function PreviewView({ preview }: PreviewViewProps) {
                 // live and the result hasn't arrived yet, the call is silent
                 // (mirrors live ChatView's "thinking" gap).
                 return null;
-              case "tool_result":
+              case "tool_result": {
                 if (msg.toolName === "AskUserQuestion" || msg.toolName === "ExitPlanMode") {
                   return null;
                 }
+                // Pair with the originating tool_use so the expanded body can
+                // render the Edit/Write diff + Bash command — same as live
+                // ChatView. Without this, the snoop view drops all tool inputs
+                // and an expanded edit shows nothing.
+                const pairedUse = previewItems.value.find(
+                  (m) => m.kind === "tool_use" && m.toolUseId === msg.toolUseId,
+                );
+                const toolInput =
+                  pairedUse && pairedUse.kind === "tool_use" ? pairedUse.toolInput : null;
                 return (
                   <ToolResultBlock
                     key={msg.id}
                     toolName={msg.toolName}
                     toolSummary={msg.toolSummary}
+                    toolInput={toolInput}
                     output={msg.output}
                     isError={msg.isError}
                   />
                 );
+              }
               case "system":
                 return (
                   <div key={msg.id} class="message system">
