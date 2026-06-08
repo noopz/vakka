@@ -96,6 +96,21 @@ export interface DriveContextDeps {
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+// Extract the output appended since `before`, robust to the rolling buffer
+// trimming its front. If `after` still starts with `before`, the new content is
+// the suffix. If `before` was trimmed away (after is shorter or no longer
+// prefixed), fall back to the longest overlap: find where `before`'s tail still
+// lives in `after` and take everything past it; if none, return all of `after`.
+export function captureSince(before: string, after: string): string {
+  if (before === "") return after;
+  if (after.startsWith(before)) return after.slice(before.length);
+  // before's front was trimmed. Use a tail of `before` as an anchor.
+  const anchor = before.slice(-256);
+  const idx = after.lastIndexOf(anchor);
+  if (idx >= 0) return after.slice(idx + anchor.length);
+  return after; // no overlap (heavy trim) — whole final buffer is the best guess
+}
+
 // Drive `/context` in the owned PTY, capture + dismiss the render, parse it, and
 // publish the rich context + slash-command list (with a token-gauge fallback
 // when parsing fails). Idle-gated so we never drive mid-turn. Never throws into
@@ -109,7 +124,11 @@ export async function driveContext(sessionId: string, deps: DriveContextDeps): P
 
   inFlight.add(sessionId);
   try {
-    const startLen = st0.buf.length;
+    // Snapshot the buffer CONTENT (not its length) before driving. The rolling
+    // buffer trims its front past PTY_BUF_CAP, so a saved length would point at
+    // the wrong offset after a trim — silently capturing a partial render on
+    // long sessions. Diffing by content survives trims.
+    const before = st0.buf;
     deps.writeInput("/context\r");
 
     // Poll until output goes quiet (render settled), or we hit the hard cap.
@@ -123,7 +142,7 @@ export async function driveContext(sessionId: string, deps: DriveContextDeps): P
     }
 
     const stFinal = deps.getPtyState(sessionId);
-    const captured = stFinal ? stFinal.buf.slice(startLen) : "";
+    const captured = stFinal ? captureSince(before, stFinal.buf) : "";
 
     // Dismiss the render so the session stays usable (Esc).
     deps.writeInput("\x1b");
