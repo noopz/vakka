@@ -12,7 +12,7 @@ import {
 } from "../db/queries.js";
 import { logger } from "../shared/logger.js";
 import { answerToKeys } from "../agent/pty-answer-keys.js";
-import { clearFetchTapUsage } from "./context-driver.js";
+import { clearContextDriveState, clearFetchTapUsage } from "./context-driver.js";
 
 // The only subtopics the pty preload is allowed to publish to. Prevents a
 // local process from POSTing to sensitive topics (input/kill/status/etc.).
@@ -208,6 +208,7 @@ export function handleSpawnPtyClaude(
     ptyRegistry.delete(sessionId);
     ptyState.delete(sessionId);
     clearFetchTapUsage(sessionId);
+    clearContextDriveState(sessionId);
     try {
       const s = getSession(deps.db, sessionId);
       // Only transition if still marked live — don't stomp an already-reaped/failed row.

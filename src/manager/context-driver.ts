@@ -82,9 +82,19 @@ export function clearFetchTapUsage(sessionId: string): void {
 const IDLE_MS = 700; // session must be quiet this long before we drive
 const SETTLE_MS = 800; // render is "done" once output is quiet this long
 const DRIVE_TIMEOUT_MS = 6000; // hard cap on the poll loop
+const COOLDOWN_MS = 10000; // don't re-drive /context more than once per this window
 
 // In-flight guard so two context_requests can't drive the same PTY concurrently.
 const inFlight = new Set<string>();
+// Last successful drive time per session — debounces rapid context_requests
+// (e.g. session re-mounts) so we don't spam /context into the PTY.
+const lastDrivenAt = new Map<string, number>();
+
+// Clear debounce/in-flight state for a session (call on session exit).
+export function clearContextDriveState(sessionId: string): void {
+  inFlight.delete(sessionId);
+  lastDrivenAt.delete(sessionId);
+}
 
 export interface DriveContextDeps {
   writeInput: (s: string) => void;
@@ -117,12 +127,16 @@ export function captureSince(before: string, after: string): string {
 // the caller.
 export async function driveContext(sessionId: string, deps: DriveContextDeps): Promise<void> {
   if (inFlight.has(sessionId)) return; // another drive is already running
+  // Debounce: skip if we drove recently (rapid re-mounts/refreshes).
+  const prev = lastDrivenAt.get(sessionId);
+  if (prev !== undefined && Date.now() - prev < COOLDOWN_MS) return;
   const st0 = deps.getPtyState(sessionId);
   if (!st0) return; // no PTY output state — handle gone or never produced output
   // Idle gate: don't drive while claude is actively streaming.
   if (Date.now() - st0.lastDataAt <= IDLE_MS) return;
 
   inFlight.add(sessionId);
+  lastDrivenAt.set(sessionId, Date.now());
   try {
     // Snapshot the buffer CONTENT (not its length) before driving. The rolling
     // buffer trims its front past PTY_BUF_CAP, so a saved length would point at
