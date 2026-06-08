@@ -24,7 +24,9 @@ export interface ParseResult {
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escapes are control chars.
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
-const BOX_GLYPHS = /[⛁⛀⛶│┌┐└┘├─╮╰▝▜█▛▘]/g;
+// Includes U+FFFD (replacement char) — live renders sometimes prefix lines with
+// `���` junk from mangled escape/multibyte fragments (e.g. before "System prompt").
+const BOX_GLYPHS = /[⛁⛀⛶│┌┐└┘├─╮╰▝▜█▛▘�]/g;
 
 /** Strip ANSI/OSC escapes and box-drawing glyphs, return non-empty trimmed lines. */
 function cleanLines(raw: string): string[] {
@@ -113,13 +115,21 @@ export function parseContext(raw: string): ParseResult {
       return { ok: false, value: null, warnings };
     }
 
-    // Model name: first line containing a claude-* identifier.
+    // Model name: first line that is a clean `claude-...` model id (e.g.
+    // `claude-opus-4-8[1m]`, `claude-haiku-4-5-20251001`). We must NOT pick up
+    // slash-command entries like `/claude-api` (a skill) or item lines like
+    // `claude-api:~250tokens`. Better to leave model "" than report a command.
     for (const line of lines) {
-      const m = line.match(/(claude-[A-Za-z0-9._-]+)/i);
-      if (m) {
-        ctx.model = m[1];
-        break;
-      }
+      // Reject command entries (lines beginning with a slash).
+      if (line.startsWith("/")) continue;
+      const m = line.match(/(claude-[a-z0-9-]+(?:\[[0-9km]+\])?)/i);
+      if (!m) continue;
+      // Reject item lines where the id is immediately followed by `:` and a
+      // token count (e.g. `claude-api:~250tokens`) rather than a bare model id.
+      const after = line.slice((m.index ?? 0) + m[1].length);
+      if (/^\s*:/.test(after)) continue;
+      ctx.model = m[1];
+      break;
     }
 
     // ── Categories (spaced + despaced) ───────────────────────────────────
@@ -127,7 +137,10 @@ export function parseContext(raw: string): ParseResult {
       /^(systemprompt|systemtools|mcptools|customagents|skills|messages|freespace):?([\d.]+[km]?)/i;
     const seenCats = new Set<string>();
     for (const line of lines) {
-      const collapsed = line.replace(/\s+/g, "");
+      // Despace, then strip any leading non-alphanumeric junk (replacement
+      // chars, leftover escape fragments) so the `^`-anchored category match
+      // still fires on lines like `���Systemprompt:2.2ktokens(0.2%)`.
+      const collapsed = line.replace(/\s+/g, "").replace(/^[^A-Za-z0-9]+/, "");
       const m = collapsed.match(catRe);
       if (m) {
         const key = m[1].toLowerCase();

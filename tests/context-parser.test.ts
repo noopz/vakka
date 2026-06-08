@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { parseContext, selfCheck, PARSER_VERSION, toTokens, runStartupSelfCheck } from "../src/agent/context-parser.js";
 
 const FIXTURE = readFileSync(join(import.meta.dir, "fixtures", "context-render.raw"), "utf8");
+const FIXTURE2 = readFileSync(join(import.meta.dir, "fixtures", "context-render-2.raw"), "utf8");
 
 describe("parseContext (real /context render)", () => {
   const r = parseContext(FIXTURE);
@@ -62,6 +63,41 @@ describe("parseContext (real /context render)", () => {
   test("selfCheck passes against the bundled fixture", () => {
     expect(selfCheck(FIXTURE).ok).toBe(true);
     expect(typeof PARSER_VERSION).toBe("string");
+  });
+});
+
+describe("parseContext (2nd real render — 1M model, live variance)", () => {
+  const r = parseContext(FIXTURE2);
+  test("ok", () => {
+    expect(r.ok).toBe(true);
+  });
+  test("all 7 categories parse despite leading-junk on System prompt", () => {
+    const names = r.value!.context.categories.map((c) => c.name.toLowerCase().replace(/\s+/g, ""));
+    for (const want of [
+      "systemprompt",
+      "systemtools",
+      "mcptools",
+      "customagents",
+      "skills",
+      "messages",
+      "freespace",
+    ]) {
+      expect(names).toContain(want);
+    }
+  });
+  test("model is NOT a slash-command (claude-api bug)", () => {
+    expect(r.value!.context.model).not.toBe("claude-api");
+    expect(r.value!.context.model.startsWith("/")).toBe(false);
+  });
+  test("1M max tokens parsed", () => {
+    expect(r.value!.context.maxTokens).toBe(1000000);
+  });
+  test("commands still parse (70+)", () => {
+    expect(r.value!.commands.length).toBeGreaterThan(50);
+    expect(r.value!.commands.every((c) => !c.name.startsWith("mcp__"))).toBe(true);
+  });
+  test("selfCheck passes on fixture 2", () => {
+    expect(selfCheck(FIXTURE2).ok).toBe(true);
   });
 });
 
