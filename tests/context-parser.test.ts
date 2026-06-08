@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseContext, selfCheck, PARSER_VERSION } from "../src/agent/context-parser.js";
+import { parseContext, selfCheck, PARSER_VERSION, toTokens } from "../src/agent/context-parser.js";
 
 const FIXTURE = readFileSync(join(import.meta.dir, "fixtures", "context-render.raw"), "utf8");
 
@@ -23,10 +23,20 @@ describe("parseContext (real /context render)", () => {
 
   test("ALL category lines parse — including DESPACED forms (the spike bug)", () => {
     const names = r.value!.context.categories.map((c) => c.name.toLowerCase().replace(/\s+/g, ""));
-    for (const want of ["systemprompt", "systemtools", "mcptools", "customagents", "skills", "messages", "freespace"]) {
+    for (const want of [
+      "systemprompt",
+      "systemtools",
+      "mcptools",
+      "customagents",
+      "skills",
+      "messages",
+      "freespace",
+    ]) {
       expect(names).toContain(want);
     }
-    const sysTools = r.value!.context.categories.find((c) => c.name.toLowerCase().replace(/\s+/g, "") === "systemtools");
+    const sysTools = r.value!.context.categories.find(
+      (c) => c.name.toLowerCase().replace(/\s+/g, "") === "systemtools",
+    );
     expect(sysTools!.tokens).toBeGreaterThan(10000);
   });
 
@@ -37,6 +47,10 @@ describe("parseContext (real /context render)", () => {
     expect(bs).toBeDefined();
     expect(bs!.source).toBe("example-plugin");
     expect(cmds.some((c) => c.source === "built-in")).toBe(true);
+    // Regression: MCP tools / agents must NOT leak into commands (section classification)
+    expect(cmds.every((c) => !c.name.startsWith("mcp__"))).toBe(true);
+    // Every command must have a real source (classification didn't collapse)
+    expect(cmds.every((c) => c.source && c.source.length > 0)).toBe(true);
   });
 
   test("token parsing handles k-suffix, <20, and ~N forms", () => {
@@ -62,5 +76,40 @@ describe("parseContext degradation", () => {
     const r = parseContext("37.6k/200k tokens (19%)\n???garbage???");
     expect(r.ok).toBe(true);
     expect(r.value!.context.totalTokens).toBe(37600);
+  });
+});
+
+describe("toTokens", () => {
+  test("documented forms", () => {
+    expect(toTokens("6.2k")).toBe(6200);
+    expect(toTokens("22k")).toBe(22000);
+    expect(toTokens("708")).toBe(708);
+    expect(toTokens("162.4k")).toBe(162400);
+    expect(toTokens("1M")).toBe(1000000);
+    expect(toTokens("1.5k")).toBe(1500);
+  });
+  test("prefix forms ~N and <N", () => {
+    expect(toTokens("~90")).toBe(90);
+    expect(toTokens("<20")).toBe(20);
+  });
+  test("empty / missing / garbage → 0, never NaN", () => {
+    expect(toTokens("")).toBe(0);
+    expect(toTokens(undefined as any)).toBe(0);
+    expect(toTokens(null as any)).toBe(0);
+    expect(Number.isNaN(toTokens("xyz"))).toBe(false);
+  });
+});
+
+describe("selfCheck strictness (drift detection)", () => {
+  test("fails on a render missing the command section (simulated drift)", () => {
+    // gauge + categories but NO commands → selfCheck must fail
+    const partial =
+      "41.9k/200k tokens (21%)\nSystemprompt:6.2ktokens(3.1%)\nSystemtools:22ktokens(11%)\nMCPtools:5.1ktokens(2.5%)\nCustomagents:1.5ktokens(0.7%)\nSkills:5.6ktokens(2.8%)\nMessages:1.6ktokens(0.8%)\nFreespace:158.1k(79%)";
+    expect(selfCheck(partial).ok).toBe(false);
+    expect(selfCheck(partial).warnings.length).toBeGreaterThan(0);
+  });
+  test("still passes on the real fixture", () => {
+    // (FIXTURE already imported at top of file)
+    expect(selfCheck(FIXTURE).ok).toBe(true);
   });
 });

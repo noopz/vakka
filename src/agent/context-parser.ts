@@ -223,8 +223,11 @@ export function parseContext(raw: string): ParseResult {
 }
 
 /**
- * Validate the parser against a known-good fixture. ok requires the gauge,
- * all 7 categories, and at least one command. Reasons land in warnings.
+ * Validate the parser against a known-good render. This is the drift detector:
+ * a CC-version change that silently breaks section classification (commands
+ * losing their source, MCP tools leaking into the command list, a missing
+ * category, etc.) must make this return ok:false so callers can loud-warn and
+ * fall back. It therefore asserts the *meaningful* contract, not just counts.
  */
 export function selfCheck(fixtureText: string): { ok: boolean; warnings: string[] } {
   const warnings: string[] = [];
@@ -232,11 +235,60 @@ export function selfCheck(fixtureText: string): { ok: boolean; warnings: string[
   if (!r.ok || !r.value) {
     return { ok: false, warnings: r.warnings.length ? r.warnings : ["gauge not parsed"] };
   }
-  if (r.value.context.categories.length < 7) {
-    warnings.push(`only ${r.value.context.categories.length} categories parsed (need >=7)`);
+
+  const { context, commands } = r.value;
+
+  // Gauge actually populated (not just "ok").
+  if (!(context.totalTokens > 0)) {
+    warnings.push("gauge totalTokens is not > 0 — headline gauge did not parse");
   }
-  if (r.value.commands.length < 1) {
+  if (!(context.maxTokens > 0)) {
+    warnings.push("gauge maxTokens is not > 0 — headline gauge did not parse");
+  }
+
+  // All 7 expected categories present (by normalized name).
+  const EXPECTED_CATEGORIES = [
+    "systemprompt",
+    "systemtools",
+    "mcptools",
+    "customagents",
+    "skills",
+    "messages",
+    "freespace",
+  ];
+  const seen = new Set(context.categories.map((c) => c.name.toLowerCase().replace(/\s+/g, "")));
+  for (const want of EXPECTED_CATEGORIES) {
+    if (!seen.has(want)) {
+      warnings.push(`missing category "${want}" — category classification drifted`);
+    }
+  }
+
+  // At least one command at all.
+  if (commands.length < 1) {
     warnings.push("no commands parsed (need >=1)");
   }
+
+  // At least one built-in command.
+  if (!commands.some((c) => c.source === "built-in")) {
+    warnings.push('no command with source "built-in" — built-in grouping drifted');
+  }
+
+  // At least one plugin-sourced command (source is neither empty nor one of the
+  // reserved buckets) — proves plugin grouping still works.
+  const RESERVED = new Set(["", "built-in", "user", "project"]);
+  if (!commands.some((c) => !RESERVED.has(c.source))) {
+    warnings.push("no command with a plugin source — plugin grouping drifted");
+  }
+
+  // MCP tools must NOT leak into the command list.
+  if (commands.some((c) => c.name.startsWith("mcp__"))) {
+    warnings.push('command list contains an "mcp__" entry — MCP tools leaked into commands');
+  }
+
+  // Every command must have a non-empty source (classification didn't collapse).
+  if (commands.some((c) => !c.source || c.source.length === 0)) {
+    warnings.push("a command has an empty source — section classification collapsed");
+  }
+
   return { ok: warnings.length === 0, warnings };
 }
