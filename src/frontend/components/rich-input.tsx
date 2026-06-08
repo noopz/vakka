@@ -1,6 +1,6 @@
 
 import { useSignal } from "@preact/signals";
-import { useRef } from "preact/hooks";
+import { useRef, useEffect } from "preact/hooks";
 import { wsState, slashCommands } from "../signals/index.js";
 import type { SlashCommand } from "../../shared/slash-commands.js";
 import { Clickable } from "./clickable.js";
@@ -32,6 +32,16 @@ export function RichInput({ onSend, onInterrupt, isStreaming, disabled, permissi
   const slashIndex = useSignal(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const slashDropdownRef = useRef<HTMLDivElement>(null);
+
+  // Keep the keyboard-selected slash item scrolled into view as the user
+  // arrows through the (now-scrollable, capped-height) command list. We query
+  // the active child from the dropdown container rather than ref-forwarding
+  // through Clickable (a function component that doesn't forward refs).
+  useEffect(() => {
+    const active = slashDropdownRef.current?.querySelector<HTMLElement>(".slash-item.active");
+    active?.scrollIntoView({ block: "nearest" });
+  }, [slashIndex.value, showSlash.value]);
 
   const resize = () => {
     const el = textareaRef.current;
@@ -239,7 +249,7 @@ export function RichInput({ onSend, onInterrupt, isStreaming, disabled, permissi
       onDrop={handleDrop}
     >
       {showSlash.value && filtered.length > 0 && (
-        <div class="slash-dropdown">
+        <div class="slash-dropdown" ref={slashDropdownRef}>
           {filtered.map((cmd, i) => (
             <Clickable
               key={cmd.command}
