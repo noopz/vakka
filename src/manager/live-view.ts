@@ -106,9 +106,14 @@ function findProjectForCwd(
   cwd: string,
   projects: ProjectLite[],
 ): { path: string; slug: string } | null {
+  // Case-insensitive: macOS/Windows filesystems are case-insensitive, so a
+  // transcript cwd of `/Users/x/git/foo` must still match a project registered
+  // as `/Users/x/Git/foo`. A case-sensitive compare drops those sessions.
+  const c = cwd.replace(/\/+$/, "").toLowerCase();
   let best: ProjectLite | null = null;
   for (const p of projects) {
-    if (cwd === p.path || cwd.startsWith(p.path + "/")) {
+    const pp = p.path.replace(/\/+$/, "").toLowerCase();
+    if (c === pp || c.startsWith(pp + "/")) {
       if (!best || p.path.length > best.path.length) best = p;
     }
   }

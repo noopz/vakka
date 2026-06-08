@@ -5,7 +5,20 @@ import { join } from "node:path";
 import {
   listExternalCandidates,
   _clearPreviewCache,
+  samePath,
 } from "../src/manager/external-transcripts.js";
+
+describe("samePath (case-insensitive cwd compare — macOS Git vs git bug)", () => {
+  test("case differences are the same path (the reported bug)", () => {
+    expect(samePath("/Users/zack/Git/example-proj", "/Users/zack/git/example-proj")).toBe(true);
+  });
+  test("trailing slash is ignored", () => {
+    expect(samePath("/a/b/c/", "/a/b/c")).toBe(true);
+  });
+  test("genuinely different paths do not match", () => {
+    expect(samePath("/a/b/c", "/a/b/d")).toBe(false);
+  });
+});
 
 // We can't easily intercept ~/.claude/projects/<key>/, so we build a fake
 // HOME by copying jsonls into a temp dir whose layout mimics the real one,

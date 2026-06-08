@@ -69,6 +69,17 @@ export interface ListOptions {
   projectsRoot?: string;
 }
 
+// Compare two absolute paths for "same directory". macOS/Windows filesystems
+// are case-INSENSITIVE, so a transcript's recorded cwd of `/Users/x/Git/foo`
+// and a project path of `/Users/x/git/foo` are the same directory — a
+// case-sensitive `!==` would wrongly skip those (real) sessions. Also tolerate
+// a trailing slash. (Linux is case-sensitive, but matching case-insensitively
+// is harmless there for these app paths and avoids the macOS false-skip.)
+export function samePath(a: string, b: string): boolean {
+  const norm = (p: string) => p.replace(/\/+$/, "").toLowerCase();
+  return norm(a) === norm(b);
+}
+
 export async function listExternalCandidates(
   projectPath: string,
   opts: ListOptions = {},
@@ -115,7 +126,7 @@ export async function listExternalCandidates(
     if (!UUID_RE.test(stem)) continue; // not an SDK session file
     const preview = await getOrLoadPreview(s.full, s.mtimeMs);
     if (!preview) continue;
-    if (preview.cwd && preview.cwd !== projectPath) {
+    if (preview.cwd && !samePath(preview.cwd, projectPath)) {
       console.warn(
         `[external-transcripts] skip ${s.full}: cwd mismatch ${preview.cwd} vs ${projectPath}`,
       );
