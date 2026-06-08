@@ -18,6 +18,7 @@ import {
 } from "../db/queries.js";
 import { spawnAgent, spawnRcClaude, killAgent, healthCheck } from "./spawner.js";
 import { handleSpawnPtyClaude, startPtyIngestServer } from "./pty-spawn.js";
+import { runStartupSelfCheck } from "../agent/context-parser.js";
 import { awaitManifestForPid } from "./rc-attached.js";
 import { setupManagerMQTTHandler } from "./mqtt-handler.js";
 import { shutdown, setRestarting } from "./shutdown.js";
@@ -75,6 +76,19 @@ try {
   ptyIngestServer = startPtyIngestServer(db, mqttClient);
 } catch (err) {
   logger.error("manager", "Failed to start PTY ingest server (pty-spawned mode unavailable)", err);
+}
+
+// Canary: confirm the /context parser still handles a known-good render. A
+// failure here means a parser regression (CC-render drift is caught separately
+// at runtime, where a failed live parse falls back to the token gauge).
+{
+  const sc = runStartupSelfCheck();
+  if (!sc.ok) {
+    logger.warn(
+      "context",
+      `/context parser selfCheck FAILED — pty-spawned context will fall back to the token gauge. Issues: ${sc.warnings.join("; ")}`,
+    );
+  }
 }
 
 // ── Command handling ─────────────────────────────────────────────────

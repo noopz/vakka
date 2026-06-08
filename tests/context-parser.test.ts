@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseContext, selfCheck, PARSER_VERSION, toTokens } from "../src/agent/context-parser.js";
+import { parseContext, selfCheck, PARSER_VERSION, toTokens, runStartupSelfCheck } from "../src/agent/context-parser.js";
 
 const FIXTURE = readFileSync(join(import.meta.dir, "fixtures", "context-render.raw"), "utf8");
 
@@ -111,5 +111,10 @@ describe("selfCheck strictness (drift detection)", () => {
   test("still passes on the real fixture", () => {
     // (FIXTURE already imported at top of file)
     expect(selfCheck(FIXTURE).ok).toBe(true);
+  });
+  test("runStartupSelfCheck: embedded sample is parser-valid (locks the startup canary)", () => {
+    const r = runStartupSelfCheck();
+    expect(r.ok).toBe(true);
+    expect(r.warnings).toEqual([]);
   });
 });

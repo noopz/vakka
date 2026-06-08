@@ -292,3 +292,38 @@ export function selfCheck(fixtureText: string): { ok: boolean; warnings: string[
 
   return { ok: warnings.length === 0, warnings };
 }
+
+// A compact, known-good /context render the CURRENT parser must fully handle.
+// Embedded (no file dependency) so the manager can run a startup selfCheck to
+// detect CC-version render drift. Mirrors the real render's shapes incl. the
+// despaced category forms and the Plugin(...)/Built-in command grouping. If a
+// future CC version changes the render, selfCheck against this sample will
+// still pass (it's synthetic) — its job is to catch PARSER regressions and to
+// be the canary the manager logs against; true CC-drift is caught at runtime
+// when a live /context fails to parse and the driver falls back to the gauge.
+export const SELF_CHECK_SAMPLE = [
+  "Context Usage",
+  "12.0k/200k tokens (6%)",
+  "claude-opus-4-8",
+  "Systemprompt:6.2ktokens(3.1%)",
+  "Systemtools:2.0ktokens(1.0%)",
+  "MCPtools:0.7ktokens(0.4%)",
+  "Customagents:0.5ktokens(0.3%)",
+  "Skills:1.0ktokens(0.5%)",
+  "Messages:1.6ktokens(0.8%)",
+  "Freespace:188.0k(94.0%)",
+  "MCP tools ·/mcp",
+  "├mcp__example__do_thing:120tokens",
+  "Skills ·/skills",
+  "Plugin(example-plugin)",
+  "├example-command:~60tokens",
+  "Built-in",
+  "├context:~30tokens",
+  "└clear:<20tokens",
+].join("\n");
+
+// Run selfCheck against the embedded sample. Returns the result for the manager
+// to log on startup (loud-warn on failure → parser may be stale for this CC).
+export function runStartupSelfCheck(): { ok: boolean; warnings: string[] } {
+  return selfCheck(SELF_CHECK_SAMPLE);
+}
