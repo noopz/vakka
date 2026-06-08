@@ -84,6 +84,7 @@ const SETTLE_MS = 800; // render is "done" once output is quiet this long
 const DRIVE_TIMEOUT_MS = 6000; // hard cap on the poll loop
 const COOLDOWN_MS = 10000; // don't re-drive /context more than once per this window
 const READY_TIMEOUT_MS = 15000; // wait this long for the PTY to come up + go idle
+const KEYSTROKE_GAP_MS = 25; // gap between typed chars so Ink's slash-autocomplete engages
 
 // In-flight guard so two context_requests can't drive the same PTY concurrently.
 const inFlight = new Set<string>();
@@ -170,7 +171,17 @@ export async function driveContext(sessionId: string, deps: DriveContextDeps): P
     // the wrong offset after a trim — silently capturing a partial render on
     // long sessions. Diffing by content survives trims.
     const before = st0.buf;
-    deps.writeInput("/context\r");
+    // Type the command CHARACTER-BY-CHARACTER, then send Enter SEPARATELY.
+    // A single glued write of "/context\r" is NOT recognized as a slash command
+    // by claude's Ink input — it gets submitted as a chat prompt instead (the
+    // `/`-autocomplete only engages when chars arrive as discrete keystrokes).
+    // Proven: glued → 0-byte render; char-by-char + separate Enter → full render.
+    for (const ch of "/context") {
+      deps.writeInput(ch);
+      await sleep(KEYSTROKE_GAP_MS);
+    }
+    await sleep(250); // let the autocomplete menu settle before submitting
+    deps.writeInput("\r");
 
     // Poll until output goes quiet (render settled), or we hit the hard cap.
     const deadline = Date.now() + DRIVE_TIMEOUT_MS;
@@ -184,16 +195,6 @@ export async function driveContext(sessionId: string, deps: DriveContextDeps): P
 
     const stFinal = deps.getPtyState(sessionId);
     const captured = stFinal ? captureSince(before, stFinal.buf) : "";
-
-    // TEMP DEBUG: dump the captured region to a file so we can see what /context
-    // actually rendered (or didn't). Remove once verified.
-    try {
-      require("node:fs").writeFileSync(`/tmp/vakka-ctx-capture-${sessionId.slice(0, 8)}.raw`, captured);
-      logger.info(
-        "context-driver",
-        `[${sessionId.slice(0, 8)}] captured ${captured.length} bytes → /tmp/vakka-ctx-capture-${sessionId.slice(0, 8)}.raw`,
-      );
-    } catch {}
 
     // Dismiss the render so the session stays usable (Esc).
     deps.writeInput("\x1b");
