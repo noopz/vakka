@@ -81,7 +81,9 @@ export function clearFetchTapUsage(sessionId: string): void {
 // ── B3: live drive sequence ─────────────────────────────────────────────────
 const IDLE_MS = 700; // session must be quiet this long before we drive
 const SETTLE_MS = 800; // render is "done" once output is quiet this long
-const DRIVE_TIMEOUT_MS = 6000; // hard cap on the poll loop
+const DRIVE_TIMEOUT_MS = 12000; // hard cap on the render-completion poll. Must
+// exceed the worst-case /context render (~7s observed) so the deadline never
+// preempts renderComplete and captures a partial render.
 const COOLDOWN_MS = 10000; // don't re-drive /context more than once per this window
 const READY_TIMEOUT_MS = 15000; // wait this long for the PTY to come up + go idle
 const KEYSTROKE_GAP_MS = 25; // gap between typed chars so Ink's slash-autocomplete engages
@@ -150,8 +152,11 @@ export async function driveContext(sessionId: string, deps: DriveContextDeps): P
   if (inFlight.has(sessionId)) {
     // A drive is already running — serve the cache so the caller isn't left
     // hanging; the in-flight drive will publish fresh data when it finishes.
-    serveCached(sessionId, deps);
-    logger.info("context-driver", `[${sessionId.slice(0, 8)}] in-flight → served cache`);
+    const served = serveCached(sessionId, deps);
+    logger.info(
+      "context-driver",
+      `[${sessionId.slice(0, 8)}] in-flight → ${served ? "served cache" : "no cache yet"}`,
+    );
     return;
   }
   // Debounce: don't re-drive within the cooldown — serve the cached result
@@ -190,7 +195,8 @@ export async function driveContext(sessionId: string, deps: DriveContextDeps): P
     }
     // Only mark "driven" once we actually commit to driving (so a request that
     // timed out waiting for readiness doesn't burn the cooldown).
-    lastDrivenAt.set(sessionId, Date.now());
+    const driveStart = Date.now();
+    lastDrivenAt.set(sessionId, driveStart);
     logger.info("context-driver", `[${sessionId.slice(0, 8)}] driving /context`);
 
     // Snapshot the buffer CONTENT (not its length) before driving. The rolling
@@ -234,7 +240,10 @@ export async function driveContext(sessionId: string, deps: DriveContextDeps): P
       // Done when the render is structurally complete, OR it's been quiet for a
       // good while (covers renders with no Built-in group, e.g. odd configs).
       if (renderComplete(captured)) break;
-      if (quiet && Date.now() - lastDrivenAt.get(sessionId)! > 3000) break;
+      // Fallback for renders with no Built-in group (e.g. all commands disabled):
+      // break once output has been quiet a while past the drive start. Uses the
+      // local driveStart (not a map lookup) so session-exit mid-drive can't NaN.
+      if (quiet && Date.now() - driveStart > 3000) break;
       await sleep(120);
     }
 
@@ -255,15 +264,19 @@ export async function driveContext(sessionId: string, deps: DriveContextDeps): P
     if (context || commands.length > 0 || !prevCached) {
       lastResult.set(sessionId, { context, commands });
     }
+    // Publish from the CACHE (the preserved good result), not the raw fresh
+    // result — so a flaky empty drive doesn't blank the UI's command list when
+    // we deliberately kept the prior good cache. MQTT state stays consistent
+    // with what serveCached would replay.
+    const toPublish = lastResult.get(sessionId) ?? { context, commands };
     const t = deps.topicFor(sessionId);
-    if (context) deps.publish(t.context, JSON.stringify(context));
-    // Always publish commands (even empty) so the UI clears stale entries.
-    deps.publish(t.commands, JSON.stringify(commands));
+    if (toPublish.context) deps.publish(t.context, JSON.stringify(toPublish.context));
+    deps.publish(t.commands, JSON.stringify(toPublish.commands));
     logger.info(
       "context-driver",
       `[${sessionId.slice(0, 8)}] /context driven → ${commands.length} command(s)${
         usedFallback ? " (fallback gauge)" : ""
-      }${context ? "" : " (no context)"}`,
+      }${context ? "" : " (no context — served cache)"}`,
     );
   } catch (err) {
     logger.warn("context-driver", `[${sessionId.slice(0, 8)}] driveContext failed`, err);
