@@ -1,6 +1,7 @@
 import { signal, computed } from "@preact/signals";
 import type { Message, ContextUsage } from "../types.js";
 import type { ProjectSession, ProjectInfo as ApiProjectInfo, LiveSessionViewApi } from "../services/api.js";
+import type { SlashCommand } from "../../shared/slash-commands.js";
 import { LIVE_STATUSES } from "../../shared/types.js";
 
 export interface SessionInfo {
@@ -38,6 +39,11 @@ export const wsState = signal<"disconnected" | "connecting" | "connected">(
 );
 export const isPhone = signal(false);
 export const contextUsage = signal<ContextUsage | null>(null);
+
+// Loaded slash commands for the current session (from the binary's /context,
+// pty-spawned). Empty until the first context fetch; the picker merges these
+// with a small builtin fallback.
+export const slashCommands = signal<SlashCommand[]>([]);
 export const pendingActions = signal<Map<string, number>>(new Map());
 
 // Manager hot-restart state

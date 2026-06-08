@@ -1,7 +1,8 @@
 
 import { useSignal } from "@preact/signals";
 import { useRef } from "preact/hooks";
-import { wsState } from "../signals/index.js";
+import { wsState, slashCommands } from "../signals/index.js";
+import type { SlashCommand } from "../../shared/slash-commands.js";
 import { Clickable } from "./clickable.js";
 
 export interface ImageAttachment {
@@ -18,10 +19,10 @@ interface RichInputProps {
   permissionLabel?: string;
 }
 
-const SLASH_COMMANDS = [
+const BUILTIN_SLASH = [
+  { command: "/context", description: "Show context usage" },
   { command: "/compact", description: "Compact context window" },
   { command: "/clear", description: "Start fresh session" },
-  { command: "/model", description: "Change model (sonnet/opus/haiku)" },
 ];
 
 export function RichInput({ onSend, onInterrupt, isStreaming, disabled, permissionLabel }: RichInputProps) {
@@ -49,7 +50,18 @@ export function RichInput({ onSend, onInterrupt, isStreaming, disabled, permissi
     slashIndex.value = 0;
   };
 
-  const filtered = SLASH_COMMANDS.filter((c) =>
+  // Read slashCommands.value here so Preact tracks it reactively.
+  const liveCommands = slashCommands.value.map((c: SlashCommand) => ({
+    command: "/" + c.name,
+    description: c.description ?? c.source,
+  }));
+  // Merge: live list wins; builtins fill gaps (so common commands work pre-fetch).
+  const allCommands = (() => {
+    const seen = new Set(liveCommands.map((c) => c.command));
+    return [...liveCommands, ...BUILTIN_SLASH.filter((b) => !seen.has(b.command))];
+  })();
+
+  const filtered = allCommands.filter((c) =>
     c.command.startsWith(text.value.split(" ")[0])
   );
 

@@ -21,6 +21,7 @@ import {
   previewSession,
   previewLookupSettled,
   projects,
+  slashCommands,
 } from "../signals/index.js";
 import { fetchMessages, fetchContextUsage, sendMessage, setPermissionMode, restartSession, killSession, interruptSession, fetchSessions, restartManager, createSession, fetchTranscript, fetchMessageCount } from "../services/api.js";
 import { useNav } from "../routes/nav.js";
@@ -724,6 +725,11 @@ export function ChatView() {
         requestAnimationFrame(() => {
           bottomRef.current?.scrollIntoView({ behavior: "instant" as ScrollBehavior });
         });
+        return;
+      }
+
+      if (raw.type === "commands") {
+        slashCommands.value = Array.isArray(raw.commands) ? raw.commands : [];
         return;
       }
 
