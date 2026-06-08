@@ -93,6 +93,29 @@ describe("transcriptRecordToEnvelope", () => {
     ).toBeNull();
   });
 
+  test("isMeta user record → null (CC /context output, skill/caveat injections)", () => {
+    // CC writes the rendered output of slash commands like /context as a
+    // synthetic user record flagged isMeta:true. It is NOT a real prompt and
+    // CC itself doesn't render it as a user turn — drop it.
+    expect(
+      transcriptRecordToEnvelope({
+        type: "user",
+        isMeta: true,
+        message: {
+          role: "user",
+          content: "## Context Usage\n\n**Model:** claude-opus-4-8[1m]",
+        },
+      }),
+    ).toBeNull();
+    // A non-meta user prompt with identical content still passes through.
+    expect(
+      transcriptRecordToEnvelope({
+        type: "user",
+        message: { role: "user", content: "real prompt" },
+      }),
+    ).not.toBeNull();
+  });
+
   test("garbage inputs → null", () => {
     expect(transcriptRecordToEnvelope(null)).toBeNull();
     expect(transcriptRecordToEnvelope(undefined)).toBeNull();

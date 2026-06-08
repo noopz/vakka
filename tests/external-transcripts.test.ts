@@ -133,6 +133,28 @@ describe("listExternalCandidates", () => {
     expect(c.cwd).toBe(PROJECT_PATH);
   });
 
+  test("ignores isMeta user records (CC /context output) when picking last_user_text", async () => {
+    // Repro of the "garbo preview" bug: a CLI session whose most recent user
+    // records are CC's synthetic /context renders (isMeta:true). The preview
+    // must skip those and surface the last REAL user prompt instead.
+    _clearPreviewCache();
+    const uuid = "88888888-8888-4888-8888-888888888888";
+    makeJsonl(uuid, [
+      { type: "user", sessionId: uuid, cwd: PROJECT_PATH, message: { content: "real question here" } },
+      { type: "assistant", sessionId: uuid, message: { content: [{ type: "text", text: "real answer" }] } },
+      {
+        type: "user",
+        isMeta: true,
+        sessionId: uuid,
+        cwd: PROJECT_PATH,
+        message: { content: "## Context Usage\n\n**Model:** claude-opus-4-8[1m]\n**Tokens:** 49.8k / 1m" },
+      },
+    ]);
+    const list = await listExternalCandidates(PROJECT_PATH, { projectsRoot: tmpRoot });
+    const c = list.find((x) => x.sdk_session_id === uuid)!;
+    expect(c.last_user_text).toBe("real question here");
+  });
+
   test("handles SDK-shape (block-array) user content", async () => {
     _clearPreviewCache();
     const uuid = "22222222-2222-4222-8222-222222222222";

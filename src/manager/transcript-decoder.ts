@@ -59,6 +59,12 @@ export function transcriptRecordToEnvelope(record: any): any | null {
   const t = record.type;
   if (t !== "user" && t !== "assistant") return null;
   if (!record.message || typeof record.message !== "object") return null;
+  // CC flags synthetic user records (rendered slash-command output like
+  // /context, skill/hook injections, local-command caveats) with isMeta:true.
+  // CC doesn't render these as conversation turns and neither should we —
+  // they'd otherwise surface as bogus user bubbles. (isMeta is only ever set
+  // on user records; assistant turns and tool_results are never meta.)
+  if (record.isMeta === true) return null;
 
   if (t === "assistant") {
     return {

@@ -194,6 +194,7 @@ interface ParsedRecord {
   type?: string;
   cwd?: string;
   slug?: string;
+  isMeta?: boolean;
   message?: { content?: unknown };
   [k: string]: unknown;
 }
@@ -231,16 +232,23 @@ async function readPreview(filePath: string): Promise<CacheEntry["preview"]> {
       return null;
     }
 
-    const lastUser = findLast(lines, (r) => r.type === "user");
-    const lastAssistant = findLast(lines, (r) => r.type === "assistant");
+    // CC writes the rendered output of slash commands (e.g. /context), skill
+    // injections, and local-command caveats as synthetic user records flagged
+    // isMeta:true. They are not real conversation turns — selecting one as
+    // last_user_text surfaces "## Context Usage…" garbage in the preview. Drop
+    // them from the content selectors. (cwd/slug still come from the full line
+    // set below — those fields live on attachment/system records, not turns.)
+    const msgLines = lines.filter((r) => r.isMeta !== true);
+    const lastUser = findLast(msgLines, (r) => r.type === "user");
+    const lastAssistant = findLast(msgLines, (r) => r.type === "assistant");
     const cwd = findLast(lines, (r) => typeof r.cwd === "string")?.cwd ?? null;
     const slug = findLast(lines, (r) => typeof r.slug === "string")?.slug ?? null;
 
     return {
       last_user_text: extractUserText(lastUser),
       last_assistant_text: extractAssistantText(lastAssistant),
-      pending_tool_use: extractPendingToolUse(lines),
-      message_count: coversWholeFile ? lines.length : null,
+      pending_tool_use: extractPendingToolUse(msgLines),
+      message_count: coversWholeFile ? msgLines.length : null,
       cwd,
       slug,
     };
