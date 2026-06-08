@@ -22,6 +22,9 @@ export function topics(sessionId: string) {
     ptyIn: `${base}/pty-in`,
     ptyOut: `${base}/pty-out`,
     ptyResize: `${base}/pty-resize`,
+    // Loaded slash-command list, parsed from the binary's /context render
+    // (pty-spawned). Manager produces it; the web WS forwards it to the browser.
+    commands: `${base}/commands`,
   };
 }
 

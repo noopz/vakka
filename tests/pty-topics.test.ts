@@ -12,4 +12,7 @@ describe("pty topics", () => {
     expect(managerTopics.ptyIn).toBe("vakka/sessions/+/pty-in");
     expect(managerTopics.ptyResize).toBe("vakka/sessions/+/pty-resize");
   });
+  test("commands topic (per-session; produced by manager, forwarded by WS — not a managerTopics wildcard)", () => {
+    expect(topics("s1").commands).toBe("vakka/sessions/s1/commands");
+  });
 });
