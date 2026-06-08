@@ -69,6 +69,8 @@ export interface ListOptions {
   projectsRoot?: string;
 }
 
+const normPath = (p: string) => p.replace(/\/+$/, "").toLowerCase();
+
 // Compare two absolute paths for "same directory". macOS/Windows filesystems
 // are case-INSENSITIVE, so a transcript's recorded cwd of `/Users/x/Git/foo`
 // and a project path of `/Users/x/git/foo` are the same directory — a
@@ -76,8 +78,16 @@ export interface ListOptions {
 // a trailing slash. (Linux is case-sensitive, but matching case-insensitively
 // is harmless there for these app paths and avoids the macOS false-skip.)
 export function samePath(a: string, b: string): boolean {
-  const norm = (p: string) => p.replace(/\/+$/, "").toLowerCase();
-  return norm(a) === norm(b);
+  return normPath(a) === normPath(b);
+}
+
+// Does `cwd` belong to `projectPath` — i.e. is it the project dir OR a
+// subdirectory of it? A CLI session that `cd`s into `repo/sub` records its cwd
+// as `repo/sub`; that session still belongs to `repo`. Case-insensitive.
+export function cwdUnderProject(cwd: string, projectPath: string): boolean {
+  const c = normPath(cwd);
+  const p = normPath(projectPath);
+  return c === p || c.startsWith(p + "/");
 }
 
 export async function listExternalCandidates(
@@ -126,9 +136,9 @@ export async function listExternalCandidates(
     if (!UUID_RE.test(stem)) continue; // not an SDK session file
     const preview = await getOrLoadPreview(s.full, s.mtimeMs);
     if (!preview) continue;
-    if (preview.cwd && !samePath(preview.cwd, projectPath)) {
+    if (preview.cwd && !cwdUnderProject(preview.cwd, projectPath)) {
       console.warn(
-        `[external-transcripts] skip ${s.full}: cwd mismatch ${preview.cwd} vs ${projectPath}`,
+        `[external-transcripts] skip ${s.full}: cwd ${preview.cwd} not under ${projectPath}`,
       );
       continue;
     }

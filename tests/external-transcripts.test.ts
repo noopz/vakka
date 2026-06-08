@@ -6,6 +6,7 @@ import {
   listExternalCandidates,
   _clearPreviewCache,
   samePath,
+  cwdUnderProject,
 } from "../src/manager/external-transcripts.js";
 
 describe("samePath (case-insensitive cwd compare — macOS Git vs git bug)", () => {
@@ -17,6 +18,23 @@ describe("samePath (case-insensitive cwd compare — macOS Git vs git bug)", () 
   });
   test("genuinely different paths do not match", () => {
     expect(samePath("/a/b/c", "/a/b/d")).toBe(false);
+  });
+});
+
+describe("cwdUnderProject (subdirectory sessions belong to the project)", () => {
+  test("exact match (case-insensitive)", () => {
+    expect(cwdUnderProject("/Users/x/Git/demoproj", "/Users/x/git/demoproj")).toBe(true);
+  });
+  test("subdirectory belongs to the project (the /raw bug)", () => {
+    expect(cwdUnderProject("/Users/x/Git/demoproj/raw", "/Users/x/git/demoproj")).toBe(true);
+    expect(cwdUnderProject("/Users/x/Git/demoproj/demo-lore-wiki", "/Users/x/git/demoproj")).toBe(true);
+  });
+  test("a sibling that merely shares a prefix is NOT under the project", () => {
+    // /a/demoproj-2 must not match project /a/demoproj (prefix-without-slash trap)
+    expect(cwdUnderProject("/a/demoproj-2", "/a/demoproj")).toBe(false);
+  });
+  test("a parent dir is not under the project", () => {
+    expect(cwdUnderProject("/Users/x/git", "/Users/x/git/demoproj")).toBe(false);
   });
 });
 
