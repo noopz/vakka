@@ -95,6 +95,9 @@ export function setupWebSocket(server: Server, mqttClient: MqttClient, db: Datab
   mqttClient.subscribe("vakka/sessions/+/chat_messages", (err) => {
     if (err) logger.error("ws", "Failed to subscribe to chat_messages wildcard", err);
   });
+  mqttClient.subscribe("vakka/sessions/+/commands", (err) => {
+    if (err) logger.error("ws", "Failed to subscribe to commands wildcard", err);
+  });
   mqttClient.on("message", (topic, payload) => {
     const sid = extractSessionId(topic);
     const sub = extractSubtopic(topic);
@@ -201,6 +204,13 @@ export function setupWebSocket(server: Server, mqttClient: MqttClient, db: Datab
         if (ws.readyState === WebSocket.OPEN) {
           const messages = Array.isArray(data) ? data : [];
           ws.send(JSON.stringify({ type: "chat_messages", sessionId, messages }));
+        }
+        return;
+      }
+      if (subtopic === "commands") {
+        if (ws.readyState === WebSocket.OPEN) {
+          const commands = Array.isArray(data) ? data : [];
+          ws.send(JSON.stringify({ type: "commands", sessionId, commands }));
         }
         return;
       }
