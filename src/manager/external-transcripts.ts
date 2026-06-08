@@ -14,6 +14,7 @@ import type { FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { projectKeyForCwd } from "./project-key.js";
+import { listLiveProcesses, type LiveProcess } from "./live-processes.js";
 
 export interface PendingToolUse {
   /** Tool name as written in the assistant block (Bash, Edit, …). */
@@ -56,7 +57,13 @@ const previewCache = new Map<string, CacheEntry>();
 
 const TAIL_INITIAL_BYTES = 64 * 1024;
 const TAIL_MAX_BYTES = 4 * 1024 * 1024;
-const LIVE_THRESHOLD_MS = 60_000;
+// mtime-based liveness FALLBACK window. Widened well past 60s because a busy
+// session (long turn, or waiting on background agents that write to their own
+// transcript files) leaves the parent transcript quiet for minutes while still
+// very much alive. The authoritative signal is a matching live claude PROCESS
+// (see liveProcesses below); this mtime window only catches sessions whose
+// process we can't match (e.g. manifest missing) but which were just active.
+const LIVE_MTIME_FALLBACK_MS = 10 * 60_000;
 const DEFAULT_LIMIT = 10;
 const DEFAULT_MAX_AGE_DAYS = 30;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -67,6 +74,8 @@ export interface ListOptions {
   now?: number;
   /** Override `~/.claude/projects` for testing. */
   projectsRoot?: string;
+  /** Live claude processes (test seam). Defaults to listLiveProcesses(). */
+  liveProcesses?: LiveProcess[];
 }
 
 const normPath = (p: string) => p.replace(/\/+$/, "").toLowerCase();
@@ -98,6 +107,13 @@ export async function listExternalCandidates(
   const maxAgeDays = opts.maxAgeDays ?? DEFAULT_MAX_AGE_DAYS;
   const now = opts.now ?? Date.now();
   const cutoffMs = now - maxAgeDays * 24 * 60 * 60 * 1000;
+
+  // Authoritative liveness: a candidate is live if a running claude process is
+  // attached to its session id. (mtime is only a fallback — see below.)
+  const liveProcs = opts.liveProcesses ?? listLiveProcesses();
+  const liveSdkIds = new Set(
+    liveProcs.map((p) => p.sdk_session_id).filter((id): id is string => typeof id === "string"),
+  );
 
   const projectsRoot = opts.projectsRoot ?? join(homedir(), ".claude/projects");
   const projectKey = projectKeyForCwd(projectPath);
@@ -147,7 +163,10 @@ export async function listExternalCandidates(
       file_path: s.full,
       file_size: s.size,
       mtime: new Date(s.mtimeMs).toISOString(),
-      live: now - s.mtimeMs < LIVE_THRESHOLD_MS,
+      // Live if a running claude process owns this session (authoritative,
+      // survives long quiet turns) OR the transcript was written very recently
+      // (fallback for sessions whose process we can't match by id).
+      live: liveSdkIds.has(stem) || now - s.mtimeMs < LIVE_MTIME_FALLBACK_MS,
       message_count: preview.message_count,
       last_user_text: preview.last_user_text,
       last_assistant_text: preview.last_assistant_text,

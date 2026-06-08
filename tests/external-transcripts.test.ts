@@ -68,6 +68,48 @@ function makeJsonl(uuid: string, records: object[]): string {
   return path;
 }
 
+describe("listExternalCandidates liveness", () => {
+  // Use uuids unique to this block + remove the files after, so they don't
+  // pollute the shared fakeProjectsDir for other tests' candidate counts.
+  test("a matching live claude PROCESS marks the candidate live even when mtime is old (the busy-session bug)", async () => {
+    _clearPreviewCache();
+    const uuid = "aaaaaaa1-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+    const path = makeJsonl(uuid, [
+      { type: "user", sessionId: uuid, cwd: PROJECT_PATH, message: { content: "working..." } },
+    ]);
+    try {
+      // Transcript looks stale (1h in the future), but a live claude process
+      // owns this session id → must still be live.
+      const list = await listExternalCandidates(PROJECT_PATH, {
+        projectsRoot: tmpRoot,
+        now: Date.now() + 60 * 60_000,
+        liveProcesses: [{ pid: 999, cwd: PROJECT_PATH, kind: "cc-cli", sdk_session_id: uuid }],
+      });
+      expect(list.find((x) => x.sdk_session_id === uuid)?.live).toBe(true);
+    } finally {
+      rmSync(path, { force: true });
+    }
+  });
+
+  test("no matching process + old mtime → not live", async () => {
+    _clearPreviewCache();
+    const uuid = "aaaaaaa2-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
+    const path = makeJsonl(uuid, [
+      { type: "user", sessionId: uuid, cwd: PROJECT_PATH, message: { content: "old" } },
+    ]);
+    try {
+      const list = await listExternalCandidates(PROJECT_PATH, {
+        projectsRoot: tmpRoot,
+        now: Date.now() + 60 * 60_000,
+        liveProcesses: [],
+      });
+      expect(list.find((x) => x.sdk_session_id === uuid)?.live).toBe(false);
+    } finally {
+      rmSync(path, { force: true });
+    }
+  });
+});
+
 describe("listExternalCandidates", () => {
   test("returns candidates with correct user/assistant text and message_count", async () => {
     _clearPreviewCache();
@@ -132,9 +174,11 @@ describe("listExternalCandidates", () => {
     ]);
     const listLive = await listExternalCandidates(PROJECT_PATH, { projectsRoot: tmpRoot });
     expect(listLive.find((c) => c.sdk_session_id === uuid)?.live).toBe(true);
+    // Past the mtime fallback window (10min) AND no live process → not live.
     const listStale = await listExternalCandidates(PROJECT_PATH, {
       projectsRoot: tmpRoot,
-      now: Date.now() + 120_000,
+      now: Date.now() + 11 * 60_000,
+      liveProcesses: [],
     });
     expect(listStale.find((c) => c.sdk_session_id === uuid)?.live).toBe(false);
   });

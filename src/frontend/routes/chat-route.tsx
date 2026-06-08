@@ -148,9 +148,13 @@ export function ChatRoute({ slug, sdkId }: { slug: string; sdkId: string }) {
       // live cc-cli process under this project.
       if (!candidate) {
         const cwds: string[] = [proj.path];
+        // Case-insensitive (macOS Git vs git) + subdirectory match: a live CLI
+        // process under repo/sub belongs to repo. Mirrors cwdUnderProject.
+        const pp = proj.path.replace(/\/+$/, "").toLowerCase();
         for (const r of liveView.value) {
           if (r.transport !== "cli") continue;
-          if (r.cwd === proj.path || r.cwd.startsWith(proj.path + "/")) {
+          const rc = r.cwd.replace(/\/+$/, "").toLowerCase();
+          if (rc === pp || rc.startsWith(pp + "/")) {
             if (!cwds.includes(r.cwd)) cwds.push(r.cwd);
           }
         }
