@@ -83,6 +83,7 @@ const IDLE_MS = 700; // session must be quiet this long before we drive
 const SETTLE_MS = 800; // render is "done" once output is quiet this long
 const DRIVE_TIMEOUT_MS = 6000; // hard cap on the poll loop
 const COOLDOWN_MS = 10000; // don't re-drive /context more than once per this window
+const READY_TIMEOUT_MS = 15000; // wait this long for the PTY to come up + go idle
 
 // In-flight guard so two context_requests can't drive the same PTY concurrently.
 const inFlight = new Set<string>();
@@ -136,21 +137,34 @@ export async function driveContext(sessionId: string, deps: DriveContextDeps): P
     logger.info("context-driver", `[${sessionId.slice(0, 8)}] skip: cooldown (${Date.now() - prev}ms ago)`);
     return;
   }
-  const st0 = deps.getPtyState(sessionId);
-  if (!st0) {
-    logger.info("context-driver", `[${sessionId.slice(0, 8)}] skip: no pty state`);
-    return; // no PTY output state — handle gone or never produced output
-  }
-  // Idle gate: don't drive while claude is actively streaming.
-  if (Date.now() - st0.lastDataAt <= IDLE_MS) {
-    logger.info("context-driver", `[${sessionId.slice(0, 8)}] skip: not idle (${Date.now() - st0.lastDataAt}ms since data)`);
-    return;
-  }
-  logger.info("context-driver", `[${sessionId.slice(0, 8)}] driving /context`);
-
+  // Mark in-flight NOW (before the await loop) so concurrent requests don't
+  // stack up while we wait for the PTY to come up.
   inFlight.add(sessionId);
-  lastDrivenAt.set(sessionId, Date.now());
   try {
+    // Wait for the PTY to be READY: state exists (first output arrived) AND it
+    // has been idle for IDLE_MS (claude isn't mid-boot-render or mid-turn).
+    // This handles the common case where context_request fires within ~20ms of
+    // spawn — before any pty output exists — and would otherwise bail.
+    const readyDeadline = Date.now() + READY_TIMEOUT_MS;
+    let st0 = deps.getPtyState(sessionId);
+    while (Date.now() < readyDeadline) {
+      st0 = deps.getPtyState(sessionId);
+      if (st0 && Date.now() - st0.lastDataAt > IDLE_MS) break;
+      await sleep(150);
+    }
+    if (!st0) {
+      logger.info("context-driver", `[${sessionId.slice(0, 8)}] skip: pty never produced output within ${READY_TIMEOUT_MS}ms`);
+      return;
+    }
+    if (Date.now() - st0.lastDataAt <= IDLE_MS) {
+      logger.info("context-driver", `[${sessionId.slice(0, 8)}] skip: pty still not idle after ${READY_TIMEOUT_MS}ms`);
+      return;
+    }
+    // Only mark "driven" once we actually commit to driving (so a request that
+    // timed out waiting for readiness doesn't burn the cooldown).
+    lastDrivenAt.set(sessionId, Date.now());
+    logger.info("context-driver", `[${sessionId.slice(0, 8)}] driving /context`);
+
     // Snapshot the buffer CONTENT (not its length) before driving. The rolling
     // buffer trims its front past PTY_BUF_CAP, so a saved length would point at
     // the wrong offset after a trim — silently capturing a partial render on
