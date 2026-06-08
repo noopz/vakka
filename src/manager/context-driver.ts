@@ -185,6 +185,16 @@ export async function driveContext(sessionId: string, deps: DriveContextDeps): P
     const stFinal = deps.getPtyState(sessionId);
     const captured = stFinal ? captureSince(before, stFinal.buf) : "";
 
+    // TEMP DEBUG: dump the captured region to a file so we can see what /context
+    // actually rendered (or didn't). Remove once verified.
+    try {
+      require("node:fs").writeFileSync(`/tmp/vakka-ctx-capture-${sessionId.slice(0, 8)}.raw`, captured);
+      logger.info(
+        "context-driver",
+        `[${sessionId.slice(0, 8)}] captured ${captured.length} bytes → /tmp/vakka-ctx-capture-${sessionId.slice(0, 8)}.raw`,
+      );
+    } catch {}
+
     // Dismiss the render so the session stays usable (Esc).
     deps.writeInput("\x1b");
 
