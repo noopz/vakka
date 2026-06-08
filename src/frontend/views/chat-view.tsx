@@ -217,7 +217,13 @@ function PreviewView({ preview }: PreviewViewProps) {
     // Live append: poll just for records appended past `endIndex.value`.
     // Cheap change-detection via `total` — skip the parse if no growth.
     const pollTail = () => {
-      if (typeof document !== "undefined" && !document.hasFocus()) return;
+      // Skip polling only when the TAB is actually hidden (backgrounded /
+      // minimized), not merely unfocused. document.hasFocus() returns false
+      // whenever ANY other application has focus — so a snoop view sitting
+      // visibly side-by-side with the CLI terminal would silently stop
+      // refreshing the moment the user clicked the terminal. visibilityState
+      // is the correct "is this tab actually showing" signal.
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       fetchTranscript(c.sdk_session_id, preview.project_path, {
         before: undefined,
         limit: Math.max(PAGE_SIZE, 1),
