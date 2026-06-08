@@ -128,6 +128,10 @@ export function setupManagerMQTTHandler(
     // manager must NOT touch it (the control_mode guard keeps the paths disjoint).
     if (subtopic === "context_request") {
       const session = getSession(db, sessionId);
+      logger.info(
+        "context-driver",
+        `[${sessionId.slice(0, 8)}] context_request received: control_mode=${session?.control_mode} hasHandle=${ptyRegistry.has(sessionId)}`,
+      );
       if (session?.control_mode === "pty-spawned") {
         const handle = ptyRegistry.get(sessionId);
         if (handle) {

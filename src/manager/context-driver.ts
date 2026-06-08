@@ -126,14 +126,27 @@ export function captureSince(before: string, after: string): string {
 // when parsing fails). Idle-gated so we never drive mid-turn. Never throws into
 // the caller.
 export async function driveContext(sessionId: string, deps: DriveContextDeps): Promise<void> {
-  if (inFlight.has(sessionId)) return; // another drive is already running
+  if (inFlight.has(sessionId)) {
+    logger.info("context-driver", `[${sessionId.slice(0, 8)}] skip: already in-flight`);
+    return; // another drive is already running
+  }
   // Debounce: skip if we drove recently (rapid re-mounts/refreshes).
   const prev = lastDrivenAt.get(sessionId);
-  if (prev !== undefined && Date.now() - prev < COOLDOWN_MS) return;
+  if (prev !== undefined && Date.now() - prev < COOLDOWN_MS) {
+    logger.info("context-driver", `[${sessionId.slice(0, 8)}] skip: cooldown (${Date.now() - prev}ms ago)`);
+    return;
+  }
   const st0 = deps.getPtyState(sessionId);
-  if (!st0) return; // no PTY output state — handle gone or never produced output
+  if (!st0) {
+    logger.info("context-driver", `[${sessionId.slice(0, 8)}] skip: no pty state`);
+    return; // no PTY output state — handle gone or never produced output
+  }
   // Idle gate: don't drive while claude is actively streaming.
-  if (Date.now() - st0.lastDataAt <= IDLE_MS) return;
+  if (Date.now() - st0.lastDataAt <= IDLE_MS) {
+    logger.info("context-driver", `[${sessionId.slice(0, 8)}] skip: not idle (${Date.now() - st0.lastDataAt}ms since data)`);
+    return;
+  }
+  logger.info("context-driver", `[${sessionId.slice(0, 8)}] driving /context`);
 
   inFlight.add(sessionId);
   lastDrivenAt.set(sessionId, Date.now());
