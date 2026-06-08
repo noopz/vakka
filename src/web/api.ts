@@ -528,11 +528,15 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
     const sessionId = req.params.id;
     // Request fresh context from agent by publishing to a request topic
     mqttClient.publish(`vakka/sessions/${sessionId}/context_request`, "{}");
-    // Wait up to 5s for the agent to respond on the context topic
+    // Wait up to 14s for a response. sdk-wrapper answers in <1s, but the
+    // pty-spawned driver must drive /context in the PTY and wait for the render
+    // to settle (~6-7s), so the timeout must exceed that. On cooldown/in-flight
+    // the manager serves a cached result immediately, so repeat requests are
+    // fast — only the first drive approaches this bound.
     const timeout = setTimeout(() => {
       pendingContextRequests.delete(sessionId);
       res.status(504).json({ error: "Context usage request timed out" });
-    }, 5_000);
+    }, 14_000);
     pendingContextRequests.set(sessionId, { res, timeout });
   });
 

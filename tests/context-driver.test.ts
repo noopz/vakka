@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { contextPublishDecision, captureSince } from "../src/manager/context-driver.js";
+import { contextPublishDecision, captureSince, driveContext, clearContextDriveState } from "../src/manager/context-driver.js";
 
 const FIXTURE = readFileSync(join(import.meta.dir, "fixtures", "context-render.raw"), "utf8");
 
@@ -45,5 +45,42 @@ describe("captureSince (trim-robust buffer diff)", () => {
   });
   test("no overlap (heavy trim) → returns all of after as best guess", () => {
     expect(captureSince("completely-gone", "fresh-render-only")).toBe("fresh-render-only");
+  });
+});
+
+describe("driveContext anti-spam (cooldown serves cache, never re-drives the PTY)", () => {
+  // Fake PTY deps: a buffer that's already idle (lastDataAt in the past) and
+  // returns the real fixture as its content so a drive parses successfully.
+  function makeDeps(writes: string[], published: Array<{ topic: string; payload: string }>) {
+    return {
+      writeInput: (s: string) => writes.push(s),
+      // Idle (>IDLE_MS ago) and the buffer already "contains" the render so the
+      // post-inject capture yields the fixture.
+      getPtyState: (_id: string) => ({ buf: FIXTURE, lastDataAt: Date.now() - 5000 }),
+      getLastUsage: (_id: string) => undefined,
+      publish: (topic: string, payload: string) => published.push({ topic, payload }),
+      topicFor: (id: string) => ({ context: `s/${id}/context`, commands: `s/${id}/commands` }),
+    };
+  }
+
+  test("2nd request within cooldown serves cache and writes NOTHING to the PTY", async () => {
+    const sid = "spam-test-session";
+    clearContextDriveState(sid);
+    const writes1: string[] = [];
+    const pub1: Array<{ topic: string; payload: string }> = [];
+    // First drive: types "/context" char-by-char + Enter → writes to PTY.
+    await driveContext(sid, makeDeps(writes1, pub1));
+    expect(writes1.length).toBeGreaterThan(0); // it drove (typed keystrokes)
+    expect(pub1.some((p) => p.topic.endsWith("/commands"))).toBe(true); // published
+
+    // Second drive immediately (within COOLDOWN_MS): must NOT touch the PTY,
+    // but MUST still publish (served from cache) so the caller isn't left hanging.
+    const writes2: string[] = [];
+    const pub2: Array<{ topic: string; payload: string }> = [];
+    await driveContext(sid, makeDeps(writes2, pub2));
+    expect(writes2.length).toBe(0); // PTY NOT driven again — anti-spam
+    expect(pub2.some((p) => p.topic.endsWith("/commands"))).toBe(true); // cache served
+
+    clearContextDriveState(sid);
   });
 });

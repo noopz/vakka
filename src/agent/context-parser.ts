@@ -64,6 +64,7 @@ const CATEGORY_NAMES: Record<string, string> = {
   systemtools: "System tools",
   mcptools: "MCP tools",
   customagents: "Custom agents",
+  memoryfiles: "Memory files",
   skills: "Skills",
   messages: "Messages",
   freespace: "Free space",
@@ -134,7 +135,7 @@ export function parseContext(raw: string): ParseResult {
 
     // ── Categories (spaced + despaced) ───────────────────────────────────
     const catRe =
-      /^(systemprompt|systemtools|mcptools|customagents|skills|messages|freespace):?([\d.]+[km]?)/i;
+      /^(systemprompt|systemtools|mcptools|customagents|memoryfiles|skills|messages|freespace):?([\d.]+[km]?)/i;
     const seenCats = new Set<string>();
     for (const line of lines) {
       // Despace, then strip any leading non-alphanumeric junk (replacement
@@ -153,9 +154,13 @@ export function parseContext(raw: string): ParseResult {
         });
       }
     }
-    if (ctx.categories.length < 7) {
+    // Core categories always present in a /context render. Memory files only
+    // appears when the project has CLAUDE.md/memory, so it's NOT required.
+    const CORE_CATEGORIES = ["systemprompt", "systemtools", "skills", "messages", "freespace"];
+    const missingCore = CORE_CATEGORIES.filter((c) => !seenCats.has(c));
+    if (missingCore.length > 0) {
       warnings.push(
-        `expected 7 categories, parsed ${ctx.categories.length} (${[...seenCats].join(", ")})`,
+        `missing core categories [${missingCore.join(", ")}] — parsed ${ctx.categories.length} (${[...seenCats].join(", ")})`,
       );
     }
 
@@ -259,20 +264,14 @@ export function selfCheck(fixtureText: string): { ok: boolean; warnings: string[
     warnings.push("gauge maxTokens is not > 0 — headline gauge did not parse");
   }
 
-  // All 7 expected categories present (by normalized name).
-  const EXPECTED_CATEGORIES = [
-    "systemprompt",
-    "systemtools",
-    "mcptools",
-    "customagents",
-    "skills",
-    "messages",
-    "freespace",
-  ];
+  // Core categories always present in a /context render. (mcptools/customagents/
+  // memoryfiles are config-dependent — e.g. no MCP servers → no "MCP tools" —
+  // so they're not required; requiring them would false-positive on lean setups.)
+  const EXPECTED_CATEGORIES = ["systemprompt", "systemtools", "skills", "messages", "freespace"];
   const seen = new Set(context.categories.map((c) => c.name.toLowerCase().replace(/\s+/g, "")));
   for (const want of EXPECTED_CATEGORIES) {
     if (!seen.has(want)) {
-      warnings.push(`missing category "${want}" — category classification drifted`);
+      warnings.push(`missing core category "${want}" — category classification drifted`);
     }
   }
 

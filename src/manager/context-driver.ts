@@ -91,11 +91,30 @@ const inFlight = new Set<string>();
 // Last successful drive time per session — debounces rapid context_requests
 // (e.g. session re-mounts) so we don't spam /context into the PTY.
 const lastDrivenAt = new Map<string, number>();
+// Cache of the last published result per session, so a request that arrives
+// during the cooldown (or while a drive is in flight) is answered instantly
+// from cache rather than bailing silently — the caller never hangs, and the
+// PTY is still driven at most once per COOLDOWN_MS.
+const lastResult = new Map<
+  string,
+  { context: MQTTContextMessage | null; commands: SlashCommand[] }
+>();
 
-// Clear debounce/in-flight state for a session (call on session exit).
+// Clear debounce/in-flight/cache state for a session (call on session exit).
 export function clearContextDriveState(sessionId: string): void {
   inFlight.delete(sessionId);
   lastDrivenAt.delete(sessionId);
+  lastResult.delete(sessionId);
+}
+
+// Re-publish the cached result for a session, if any. Returns true if served.
+function serveCached(sessionId: string, deps: DriveContextDeps): boolean {
+  const cached = lastResult.get(sessionId);
+  if (!cached) return false;
+  const t = deps.topicFor(sessionId);
+  if (cached.context) deps.publish(t.context, JSON.stringify(cached.context));
+  deps.publish(t.commands, JSON.stringify(cached.commands));
+  return true;
 }
 
 export interface DriveContextDeps {
@@ -129,13 +148,21 @@ export function captureSince(before: string, after: string): string {
 // the caller.
 export async function driveContext(sessionId: string, deps: DriveContextDeps): Promise<void> {
   if (inFlight.has(sessionId)) {
-    logger.info("context-driver", `[${sessionId.slice(0, 8)}] skip: already in-flight`);
-    return; // another drive is already running
+    // A drive is already running — serve the cache so the caller isn't left
+    // hanging; the in-flight drive will publish fresh data when it finishes.
+    serveCached(sessionId, deps);
+    logger.info("context-driver", `[${sessionId.slice(0, 8)}] in-flight → served cache`);
+    return;
   }
-  // Debounce: skip if we drove recently (rapid re-mounts/refreshes).
+  // Debounce: don't re-drive within the cooldown — serve the cached result
+  // instead (so we never spam /context into the PTY, but every request answers).
   const prev = lastDrivenAt.get(sessionId);
   if (prev !== undefined && Date.now() - prev < COOLDOWN_MS) {
-    logger.info("context-driver", `[${sessionId.slice(0, 8)}] skip: cooldown (${Date.now() - prev}ms ago)`);
+    const served = serveCached(sessionId, deps);
+    logger.info(
+      "context-driver",
+      `[${sessionId.slice(0, 8)}] cooldown (${Date.now() - prev}ms ago) → ${served ? "served cache" : "no cache yet"}`,
+    );
     return;
   }
   // Mark in-flight NOW (before the await loop) so concurrent requests don't
@@ -183,18 +210,36 @@ export async function driveContext(sessionId: string, deps: DriveContextDeps): P
     await sleep(250); // let the autocomplete menu settle before submitting
     deps.writeInput("\r");
 
-    // Poll until output goes quiet (render settled), or we hit the hard cap.
+    // Wait for the render to COMPLETE. /context streams in waves with pauses
+    // >SETTLE_MS between sections (gauge → categories → MCP → skills → built-in),
+    // so a naive "quiet for SETTLE_MS" check fires mid-render and captures a
+    // partial. Instead, wait until the captured region shows the end-of-render
+    // signal: the input prompt box has re-appeared AFTER substantial content.
+    // Fall back to the hard timeout. The end marker is a separator line followed
+    // by the `❯` prompt, which only re-renders once the whole panel is drawn.
     const deadline = Date.now() + DRIVE_TIMEOUT_MS;
-    // Give the inject a beat to start producing before checking quiet.
     await sleep(SETTLE_MS);
+    const renderComplete = (cap: string): boolean => {
+      // The command tree ends at Built-in's last items; the panel then redraws
+      // the prompt. Require BOTH the built-in command group (deepest section)
+      // AND a trailing prompt line, so we don't stop before the tree finishes.
+      const plain = cap.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+      return /Built-in/.test(plain) && /❯/.test(plain.slice(plain.lastIndexOf("Built-in")));
+    };
+    let captured = "";
     while (Date.now() < deadline) {
       const st = deps.getPtyState(sessionId);
-      if (st && Date.now() - st.lastDataAt > SETTLE_MS) break;
+      captured = st ? captureSince(before, st.buf) : "";
+      const quiet = st && Date.now() - st.lastDataAt > SETTLE_MS;
+      // Done when the render is structurally complete, OR it's been quiet for a
+      // good while (covers renders with no Built-in group, e.g. odd configs).
+      if (renderComplete(captured)) break;
+      if (quiet && Date.now() - lastDrivenAt.get(sessionId)! > 3000) break;
       await sleep(120);
     }
 
     const stFinal = deps.getPtyState(sessionId);
-    const captured = stFinal ? captureSince(before, stFinal.buf) : "";
+    captured = stFinal ? captureSince(before, stFinal.buf) : captured;
 
     // Dismiss the render so the session stays usable (Esc).
     deps.writeInput("\x1b");
@@ -203,6 +248,13 @@ export async function driveContext(sessionId: string, deps: DriveContextDeps): P
       captured,
       deps.getLastUsage(sessionId) ?? null,
     );
+    // Cache for cooldown/in-flight requests. Don't overwrite a good cached
+    // result with an empty one (e.g. a transient parse miss) — keep the last
+    // useful payload so the panel doesn't blank out on a flaky drive.
+    const prevCached = lastResult.get(sessionId);
+    if (context || commands.length > 0 || !prevCached) {
+      lastResult.set(sessionId, { context, commands });
+    }
     const t = deps.topicFor(sessionId);
     if (context) deps.publish(t.context, JSON.stringify(context));
     // Always publish commands (even empty) so the UI clears stale entries.
