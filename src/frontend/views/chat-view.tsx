@@ -626,6 +626,8 @@ export function ChatView() {
   const modeMenuRef = useRef<HTMLDivElement>(null);
   const agentBusy = useSignal(false);
   const busySinceMs = useSignal<number | null>(null);
+  const bgTasks = useSignal<BackgroundTask[]>([]);
+  const turnInFlight = useSignal(false);
 
   // Latest pending tool_use (a tool_use row whose toolUseId has no matching
   // tool_result yet) drives the "running X" thinking-indicator label. Pure
@@ -829,6 +831,37 @@ export function ChatView() {
       messageTotal.value = null;
     };
   }, [sessionId]);
+
+  // Background-task tree poll. A vakka-owned session's Task subagents +
+  // background bash write their own artifacts (under <sdkId>/subagents/ and the
+  // tmp tasks registry) — same source the snoop view reads. Keyed on the SDK
+  // session id (the jsonl uuid, distinct from the Vakka DB `id` in `sessionId`)
+  // so it (re)runs once the wrapper reports the sdk id post-spawn. Visibility-
+  // gated; cleared between sessions.
+  const sdkId = session?.sdk_session_id ?? null;
+  const sessionProjectPath = session?.project_path ?? null;
+  useEffect(() => {
+    bgTasks.value = [];
+    turnInFlight.value = false;
+    if (!sdkId || !sessionProjectPath) return;
+    let cancelled = false;
+    const poll = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      fetchBackgroundTasks(sdkId, sessionProjectPath)
+        .then((res) => {
+          if (cancelled) return;
+          bgTasks.value = res.tasks;
+          turnInFlight.value = res.turnInFlight;
+        })
+        .catch(() => {});
+    };
+    poll();
+    const timer = setInterval(poll, 4000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [sdkId, sessionProjectPath]);
 
   // Load older messages on scroll-to-top
   async function loadOlderMessages() {
@@ -1356,6 +1389,21 @@ export function ChatView() {
 
         {/* Context usage panel */}
         <ContextPanel />
+
+        {turnInFlight.value && (
+          <div class="preview-banner inflight">
+            Turn in progress — Claude Code writes the transcript when the turn
+            completes. Background agents below update live.
+          </div>
+        )}
+
+        {sdkId && sessionProjectPath && (
+          <BackgroundTasksPanel
+            tasks={bgTasks.value}
+            sdkId={sdkId}
+            projectPath={sessionProjectPath}
+          />
+        )}
 
         <TranscriptDepthBar
           loaded={messages.value.length}

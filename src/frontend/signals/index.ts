@@ -6,6 +6,9 @@ import { LIVE_STATUSES } from "../../shared/types.js";
 
 export interface SessionInfo {
   id: string;
+  /** The CC SDK session id (jsonl uuid). Assigned after spawn; null until
+      the wrapper reports it. Distinct from `id` (the Vakka DB row id). */
+  sdk_session_id?: string | null;
   project_path: string;
   status: string;
   model: string;
