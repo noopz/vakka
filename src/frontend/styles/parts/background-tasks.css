@@ -28,6 +28,11 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  /* A long turn can spawn dozens of tasks; cap the list so it scrolls
+     internally instead of blowing out the page layout (which left the whole
+     view unscrollable). */
+  max-height: min(42vh, 380px);
+  overflow-y: auto;
 }
 .bgtask-header {
   display: flex;
