@@ -13,6 +13,15 @@ import type { NormalizedMessage } from "../shared/message-types.js";
 import { RC_ATTACHED_PROJECT_PATH } from "../shared/types.js";
 import { listExternalCandidates } from "../manager/external-transcripts.js";
 import { decodeTranscript } from "../manager/transcript-decoder.js";
+import { listSubagents, decodeSubagent } from "../manager/subagent-reader.js";
+import {
+  parseTaskNotifications,
+  discoverTasksDir,
+  listBashTasks,
+  readBashOutput,
+} from "../manager/task-registry.js";
+import { mergeBackgroundTasks, detectTurnInFlight } from "../manager/background-tasks.js";
+import type { TaskNotification } from "../shared/background-task-types.js";
 import { listProjectSessions } from "../manager/session-listing.js";
 import { projectKeyForCwd } from "../manager/project-key.js";
 import { buildSlugMap } from "../manager/project-slug.js";
@@ -608,6 +617,107 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
     } catch (err) {
       logger.error("api", "Failed to read transcript", err);
       res.status(500).json({ error: "Failed to read transcript" });
+    }
+  });
+
+  // ── Background tasks (Task subagents + background bash) ───────────────
+
+  // The full background-task tree for a session: subagents (with drill-into)
+  // and background bash, with authoritative status from <task-notification>s.
+  router.get("/sessions/:id/background-tasks", async (req, res) => {
+    try {
+      const sdkId = req.params.id;
+      const projectPath = String(req.query.projectPath ?? "");
+      if (!projectPath) {
+        res.status(400).json({ error: "projectPath query param is required" });
+        return;
+      }
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(sdkId)) {
+        res.status(400).json({ error: "invalid session id" });
+        return;
+      }
+      const projectKey = projectKeyForCwd(projectPath);
+      const subs = await listSubagents(sdkId, projectKey);
+
+      // Parse <task-notification> records from the parent jsonl (if present).
+      const parentPath = join(homedir(), ".claude", "projects", projectKey, `${sdkId}.jsonl`);
+      let notifications = new Map<string, TaskNotification>();
+      const parentRecords: any[] = [];
+      if (existsSync(parentPath)) {
+        for (const line of readFileSync(parentPath, "utf8").split("\n")) {
+          if (!line) continue;
+          try {
+            parentRecords.push(JSON.parse(line));
+          } catch {
+            /* skip malformed line */
+          }
+        }
+        notifications = parseTaskNotifications(parentRecords);
+      }
+
+      const tasksDir = discoverTasksDir(sdkId, projectKey, {
+        projectsRoot: join(homedir(), ".claude/projects"),
+      });
+      const bash = tasksDir ? listBashTasks(tasksDir) : [];
+
+      const tasks = mergeBackgroundTasks(subs, bash, notifications);
+
+      const live = listLiveProcesses().some((p) => p.sdk_session_id === sdkId);
+      const turnInFlight = detectTurnInFlight(parentRecords, live);
+
+      res.json({ tasks, turnInFlight });
+    } catch (err) {
+      logger.error("api", "Failed to list background tasks", err);
+      res.status(500).json({ error: "Failed to list background tasks" });
+    }
+  });
+
+  // Lazy: decode one subagent's full transcript.
+  router.get("/sessions/:id/subagents/:agentId", async (req, res) => {
+    try {
+      const sdkId = req.params.id;
+      const agentId = req.params.agentId;
+      const projectPath = String(req.query.projectPath ?? "");
+      if (!projectPath) {
+        res.status(400).json({ error: "projectPath query param is required" });
+        return;
+      }
+      if (!/^[0-9a-f]+$/.test(agentId)) {
+        res.status(400).json({ error: "invalid agent id" });
+        return;
+      }
+      const projectKey = projectKeyForCwd(projectPath);
+      const messages = await decodeSubagent(sdkId, projectKey, agentId);
+      res.json({ messages });
+    } catch (err) {
+      logger.error("api", "Failed to decode subagent", err);
+      res.status(500).json({ error: "Failed to decode subagent" });
+    }
+  });
+
+  // Lazy: read one background-bash task's stdout.
+  router.get("/sessions/:id/bash-task/:taskId", (req, res) => {
+    try {
+      const sdkId = req.params.id;
+      const taskId = req.params.taskId;
+      const projectPath = String(req.query.projectPath ?? "");
+      if (!projectPath) {
+        res.status(400).json({ error: "projectPath query param is required" });
+        return;
+      }
+      if (!/^[0-9a-z]+$/.test(taskId)) {
+        res.status(400).json({ error: "invalid task id" });
+        return;
+      }
+      const projectKey = projectKeyForCwd(projectPath);
+      const tasksDir = discoverTasksDir(sdkId, projectKey, {
+        projectsRoot: join(homedir(), ".claude/projects"),
+      });
+      const output = tasksDir ? readBashOutput(tasksDir, taskId) : null;
+      res.json({ output: output ?? "" });
+    } catch (err) {
+      logger.error("api", "Failed to read bash task", err);
+      res.status(500).json({ error: "Failed to read bash task" });
     }
   });
 
