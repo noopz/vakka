@@ -23,7 +23,7 @@ import {
   projects,
   slashCommands,
 } from "../signals/index.js";
-import { fetchMessages, fetchContextUsage, sendMessage, setPermissionMode, restartSession, killSession, interruptSession, fetchSessions, restartManager, createSession, fetchTranscript, fetchMessageCount } from "../services/api.js";
+import { fetchMessages, fetchContextUsage, sendMessage, setPermissionMode, restartSession, killSession, interruptSession, fetchSessions, restartManager, createSession, fetchTranscript, fetchMessageCount, fetchBackgroundTasks } from "../services/api.js";
 import { useNav } from "../routes/nav.js";
 import type { ProjectSession } from "../services/api.js";
 import { wsManager } from "../services/websocket-manager.js";
@@ -35,8 +35,10 @@ import { PlanProposalCard } from "../components/plan-proposal-card.js";
 import { ContextPanel } from "../components/context-panel.js";
 import { RichInput } from "../components/rich-input.js";
 import { ToolResultBlock } from "../components/tool-result-block.js";
+import { BackgroundTasksPanel } from "../components/background-tasks-panel.js";
 import type { Message } from "../types.js";
 import type { NormalizedMessage } from "../../shared/message-types.js";
+import type { BackgroundTask } from "../../shared/background-task-types.js";
 import { formatRelative } from "../utils/time.js";
 import { isDemoMode, redactSlug, redactId } from "../utils/demo-mode.js";
 
@@ -171,6 +173,8 @@ function PreviewView({ preview }: PreviewViewProps) {
   const oldestIndex = useSignal<number | null>(null);
   const endIndex = useSignal<number>(0);
   const total = useSignal<number>(0);
+  const bgTasks = useSignal<BackgroundTask[]>([]);
+  const turnInFlight = useSignal(false);
   const c = preview.candidate;
   const isLive = c.live;
   const isExternal = c.origin === "external";
@@ -256,15 +260,34 @@ function PreviewView({ preview }: PreviewViewProps) {
         .catch(() => {});
     };
 
-    initialLoad();
+    // Background-task tree poll. Subagents + background bash write their own
+    // artifacts incrementally during a long turn (while the parent transcript
+    // sits frozen), so this is the live window into multi-agent work. Same
+    // visibility gate as pollTail; slower cadence (the list changes less often).
+    const pollTasks = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      fetchBackgroundTasks(c.sdk_session_id, preview.project_path)
+        .then((res) => {
+          if (cancelled) return;
+          bgTasks.value = res.tasks;
+          turnInFlight.value = res.turnInFlight;
+        })
+        .catch(() => {});
+    };
 
+    initialLoad();
+    pollTasks();
+
+    let tasksTimer: ReturnType<typeof setInterval> | null = null;
     if (isLive) {
       timer = setInterval(pollTail, 2000);
+      tasksTimer = setInterval(pollTasks, 4000);
     }
 
     return () => {
       cancelled = true;
       if (timer) clearInterval(timer);
+      if (tasksTimer) clearInterval(tasksTimer);
     };
   }, [c.sdk_session_id, isLive]);
 
@@ -396,6 +419,19 @@ function PreviewView({ preview }: PreviewViewProps) {
           Sending creates a fork — the original keeps going untouched.
         </div>
       )}
+
+      {turnInFlight.value && (
+        <div class="preview-banner inflight">
+          Turn in progress — Claude Code writes the transcript when the turn
+          completes. Background agents below update live.
+        </div>
+      )}
+
+      <BackgroundTasksPanel
+        tasks={bgTasks.value}
+        sdkId={c.sdk_session_id}
+        projectPath={preview.project_path}
+      />
 
       <TranscriptDepthBar
         loaded={
