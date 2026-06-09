@@ -1,6 +1,6 @@
 import { getAuthHeader } from "./auth.js";
 import type { NormalizedMessage } from "../../shared/message-types.js";
-import type { BackgroundTask } from "../../shared/background-task-types.js";
+import type { BackgroundTask, QueuedMessage } from "../../shared/background-task-types.js";
 
 const BASE = "";
 
@@ -192,6 +192,7 @@ export function fetchTranscript(
 export interface BackgroundTasksResponse {
   tasks: BackgroundTask[];
   turnInFlight: boolean;
+  queued: QueuedMessage[];
 }
 
 export function fetchBackgroundTasks(sdkSessionId: string, projectPath: string) {

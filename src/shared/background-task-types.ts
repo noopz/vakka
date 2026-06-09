@@ -29,6 +29,14 @@ export interface BashTask {
   byteSize: number;
 }
 
+/** A user message currently waiting in CC's input queue (typed while the agent
+    was busy, not yet delivered as a turn). Reconstructed from queue-operation
+    records. */
+export interface QueuedMessage {
+  content: string;
+  enqueuedAt: string;
+}
+
 /** Merged, render-ready task row. */
 export interface BackgroundTask {
   kind: "subagent" | "bash";

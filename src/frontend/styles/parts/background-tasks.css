@@ -97,3 +97,44 @@
   max-height: 320px;
   overflow: auto;
 }
+
+/* Pending input-queue messages (typed-while-busy, not yet delivered). */
+.queued-msgs {
+  margin: 8px 0 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.queued-msgs-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--amber, #d8a200);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.queued-msgs-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--amber, #d8a200);
+  animation: queued-pulse 1.6s ease-in-out infinite;
+}
+@keyframes queued-pulse {
+  0%, 100% { opacity: 0.4; }
+  50% { opacity: 1; }
+}
+.queued-msg {
+  align-self: flex-end;
+  max-width: 80%;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px dashed var(--amber, #d8a200);
+  background: color-mix(in srgb, var(--amber, #d8a200) 8%, transparent);
+  color: var(--fg-1, #ccc);
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 14px;
+  opacity: 0.85;
+}

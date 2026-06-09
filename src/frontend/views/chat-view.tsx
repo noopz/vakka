@@ -36,9 +36,10 @@ import { ContextPanel } from "../components/context-panel.js";
 import { RichInput } from "../components/rich-input.js";
 import { ToolResultBlock } from "../components/tool-result-block.js";
 import { BackgroundTasksPanel } from "../components/background-tasks-panel.js";
+import { QueuedMessages } from "../components/queued-messages.js";
 import type { Message } from "../types.js";
 import type { NormalizedMessage } from "../../shared/message-types.js";
-import type { BackgroundTask } from "../../shared/background-task-types.js";
+import type { BackgroundTask, QueuedMessage } from "../../shared/background-task-types.js";
 import { formatRelative } from "../utils/time.js";
 import { isDemoMode, redactSlug, redactId } from "../utils/demo-mode.js";
 
@@ -175,6 +176,7 @@ function PreviewView({ preview }: PreviewViewProps) {
   const total = useSignal<number>(0);
   const bgTasks = useSignal<BackgroundTask[]>([]);
   const turnInFlight = useSignal(false);
+  const queuedMsgs = useSignal<QueuedMessage[]>([]);
   const c = preview.candidate;
   const isLive = c.live;
   const isExternal = c.origin === "external";
@@ -271,6 +273,7 @@ function PreviewView({ preview }: PreviewViewProps) {
           if (cancelled) return;
           bgTasks.value = res.tasks;
           turnInFlight.value = res.turnInFlight;
+          queuedMsgs.value = res.queued ?? [];
         })
         .catch(() => {});
     };
@@ -534,6 +537,7 @@ function PreviewView({ preview }: PreviewViewProps) {
                 return null;
             }
           })}
+        <QueuedMessages queued={queuedMsgs.value} />
         {isLive && !loading.value && (
           <div class="preview-live-indicator">
             <span class="live-dot" /> live · refreshing every 2s
@@ -628,6 +632,7 @@ export function ChatView() {
   const busySinceMs = useSignal<number | null>(null);
   const bgTasks = useSignal<BackgroundTask[]>([]);
   const turnInFlight = useSignal(false);
+  const queuedMsgs = useSignal<QueuedMessage[]>([]);
 
   // Latest pending tool_use (a tool_use row whose toolUseId has no matching
   // tool_result yet) drives the "running X" thinking-indicator label. Pure
@@ -843,6 +848,7 @@ export function ChatView() {
   useEffect(() => {
     bgTasks.value = [];
     turnInFlight.value = false;
+    queuedMsgs.value = [];
     if (!sdkId || !sessionProjectPath) return;
     let cancelled = false;
     const poll = () => {
@@ -852,6 +858,7 @@ export function ChatView() {
           if (cancelled) return;
           bgTasks.value = res.tasks;
           turnInFlight.value = res.turnInFlight;
+          queuedMsgs.value = res.queued ?? [];
         })
         .catch(() => {});
     };
@@ -1435,6 +1442,7 @@ export function ChatView() {
               action={currentAction.value}
             />
           )}
+          <QueuedMessages queued={queuedMsgs.value} />
           <div ref={bottomRef} />
         </div>
 

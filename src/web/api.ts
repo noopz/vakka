@@ -21,6 +21,7 @@ import {
   readBashOutput,
 } from "../manager/task-registry.js";
 import { mergeBackgroundTasks, detectTurnInFlight } from "../manager/background-tasks.js";
+import { parseQueuedMessages } from "../manager/queued-messages.js";
 import type { TaskNotification } from "../shared/background-task-types.js";
 import { listProjectSessions } from "../manager/session-listing.js";
 import { projectKeyForCwd } from "../manager/project-key.js";
@@ -664,8 +665,9 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
 
       const live = listLiveProcesses().some((p) => p.sdk_session_id === sdkId);
       const turnInFlight = detectTurnInFlight(parentRecords, live);
+      const queued = parseQueuedMessages(parentRecords);
 
-      res.json({ tasks, turnInFlight });
+      res.json({ tasks, turnInFlight, queued });
     } catch (err) {
       logger.error("api", "Failed to list background tasks", err);
       res.status(500).json({ error: "Failed to list background tasks" });
