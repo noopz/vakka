@@ -93,6 +93,24 @@ function endsWithText(records: any[]): boolean {
   return false;
 }
 
+// A finished subagent's jsonl never changes again, but the live poll re-lists
+// every file every few seconds. Cache summaries by file path + mtime so a busy
+// session that has accumulated dozens of (mostly done) subagents only re-reads
+// the handful that actually changed — the rest are a cheap stat() + cache hit.
+// Mirrors external-transcripts' previewCache.
+const summaryCache = new Map<string, { mtimeMs: number; summary: SubagentSummary }>();
+
+function summarize(agentId: string, mtimeMs: number, records: any[]): SubagentSummary {
+  return {
+    agentId,
+    taskPrompt: firstUserText(records),
+    finalReport: lastAssistantText(records),
+    toolUseCount: countToolUses(records),
+    mtimeMs,
+    endsWithText: endsWithText(records),
+  };
+}
+
 export async function listSubagents(
   sessionId: string,
   projectKey: string,
@@ -113,22 +131,26 @@ export async function listSubagents(
     const full = join(dir, name);
     try {
       const st = await stat(full);
+      const cached = summaryCache.get(full);
+      if (cached && cached.mtimeMs === st.mtimeMs) {
+        out.push(cached.summary);
+        continue;
+      }
       const text = await readFile(full, "utf8");
-      const records = parseLines(text);
-      out.push({
-        agentId: m[1],
-        taskPrompt: firstUserText(records),
-        finalReport: lastAssistantText(records),
-        toolUseCount: countToolUses(records),
-        mtimeMs: st.mtimeMs,
-        endsWithText: endsWithText(records),
-      });
+      const summary = summarize(m[1], st.mtimeMs, parseLines(text));
+      summaryCache.set(full, { mtimeMs: st.mtimeMs, summary });
+      out.push(summary);
     } catch {
       // unreadable file — skip
     }
   }
   out.sort((a, b) => a.mtimeMs - b.mtimeMs);
   return out;
+}
+
+// Test seam.
+export function _clearSubagentCache(): void {
+  summaryCache.clear();
 }
 
 export async function decodeSubagent(
