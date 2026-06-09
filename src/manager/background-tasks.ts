@@ -22,13 +22,21 @@ export function mergeBackgroundTasks(
 
   for (const s of subagents) {
     const n = notifications.get(s.agentId);
+    // Status precedence: a flushed <task-notification> is authoritative. But
+    // notifications flush to the parent jsonl only per-turn, so during a long
+    // turn most finished subagents have none yet — defaulting those to
+    // "running" badly over-reports activity. The subagent's OWN file is written
+    // incrementally, and a subagent that ended with a pure-text final report
+    // (endsWithText, no trailing tool call) has finished. Use that as the
+    // documented secondary signal; only treat as running when still mid-tool.
+    const status = n?.status ?? (s.endsWithText ? "completed" : "running");
     out.push({
       kind: "subagent",
       taskId: s.agentId,
       toolUseId: n?.toolUseId ?? null,
       agentId: s.agentId,
       title: s.taskPrompt ?? n?.summary ?? "subagent",
-      status: n?.status ?? "running",
+      status,
       summary: n?.summary ?? null,
       resultPreview: (n?.result ?? s.finalReport ?? null)?.slice(0, PREVIEW_MAX) ?? null,
       usage: n?.usage ?? null,

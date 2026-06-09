@@ -13,29 +13,35 @@ const sub = (agentId: string, over: Partial<SubagentSummary> = {}): SubagentSumm
 });
 
 describe("mergeBackgroundTasks", () => {
-  test("notification status wins for a subagent; running otherwise", () => {
-    const subs = [sub("a1"), sub("a2", { mtimeMs: 2000 })];
+  test("notification status wins for a subagent", () => {
+    const subs = [sub("a1")];
     const notifs = new Map<string, TaskNotification>([
       [
         "a1",
         {
           taskId: "a1",
           toolUseId: "tu1",
-          status: "completed",
+          status: "failed", // notification overrides even an endsWithText subagent
           summary: "ok",
           result: "r",
           usage: { tokens: 10, toolUses: 2, durationMs: 5 },
         },
       ],
     ]);
-    const tasks = mergeBackgroundTasks(subs, [], notifs);
-    const a1 = tasks.find((t) => t.agentId === "a1")!;
-    const a2 = tasks.find((t) => t.agentId === "a2")!;
-    expect(a1.status).toBe("completed");
+    const a1 = mergeBackgroundTasks(subs, [], notifs).find((t) => t.agentId === "a1")!;
+    expect(a1.status).toBe("failed");
     expect(a1.toolUseId).toBe("tu1");
     expect(a1.usage?.tokens).toBe(10);
-    expect(a2.status).toBe("running"); // no notification
-    expect(a2.title).toBe("do thing");
+  });
+
+  test("no notification: endsWithText → completed, mid-tool → running", () => {
+    const subs = [
+      sub("a1", { endsWithText: true, mtimeMs: 1000 }),
+      sub("a2", { endsWithText: false, mtimeMs: 2000 }),
+    ];
+    const tasks = mergeBackgroundTasks(subs, [], new Map());
+    expect(tasks.find((t) => t.agentId === "a1")!.status).toBe("completed");
+    expect(tasks.find((t) => t.agentId === "a2")!.status).toBe("running");
   });
 
   test("bash task picks up failed status + summary as title", () => {
