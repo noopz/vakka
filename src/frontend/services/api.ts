@@ -1,5 +1,6 @@
 import { getAuthHeader } from "./auth.js";
 import type { NormalizedMessage } from "../../shared/message-types.js";
+import type { BackgroundTask } from "../../shared/background-task-types.js";
 
 const BASE = "";
 
@@ -186,6 +187,29 @@ export function fetchTranscript(
   return request<TranscriptResponse>(
     `/api/sessions/${sdkSessionId}/transcript?${params.toString()}`,
   );
+}
+
+export interface BackgroundTasksResponse {
+  tasks: BackgroundTask[];
+  turnInFlight: boolean;
+}
+
+export function fetchBackgroundTasks(sdkSessionId: string, projectPath: string) {
+  return request<BackgroundTasksResponse>(
+    `/api/sessions/${sdkSessionId}/background-tasks?projectPath=${encodeURIComponent(projectPath)}`,
+  );
+}
+
+export function fetchSubagentTranscript(sdkSessionId: string, agentId: string, projectPath: string) {
+  return request<{ messages: NormalizedMessage[] }>(
+    `/api/sessions/${sdkSessionId}/subagents/${agentId}?projectPath=${encodeURIComponent(projectPath)}`,
+  ).then((r) => r.messages);
+}
+
+export function fetchBashTaskOutput(sdkSessionId: string, taskId: string, projectPath: string) {
+  return request<{ output: string }>(
+    `/api/sessions/${sdkSessionId}/bash-task/${taskId}?projectPath=${encodeURIComponent(projectPath)}`,
+  ).then((r) => r.output);
 }
 
 export function killSession(id: string) {

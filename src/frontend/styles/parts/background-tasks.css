@@ -1,0 +1,94 @@
+/* Background-agent / background-bash task tree (snoop view). */
+.bgtask-panel {
+  margin: 12px 0;
+  border: 1px solid var(--border, #2a2a2a);
+  border-radius: 6px;
+}
+.bgtask-panel-head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 10px;
+  cursor: pointer;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: none;
+  color: inherit;
+}
+.bgtask-panel-title {
+  font-weight: 600;
+}
+.bgtask-panel-count {
+  color: var(--text-secondary, #888);
+  font-size: 12px;
+}
+.bgtask-panel-list {
+  padding: 4px 8px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.bgtask-header {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 5px 6px;
+  cursor: pointer;
+  font-size: 13px;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: none;
+  color: inherit;
+}
+.bgtask-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+.bgtask-dot.running {
+  background: var(--amber, #d8a200);
+}
+.bgtask-dot.done {
+  background: var(--running, #4ec9b0);
+}
+.bgtask-dot.failed {
+  background: var(--danger, #ef4444);
+}
+.bgtask-kind {
+  color: var(--text-secondary, #888);
+  text-transform: uppercase;
+  font-size: 10px;
+}
+.bgtask-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bgtask-usage {
+  color: var(--text-secondary, #888);
+  font-size: 11px;
+}
+.bgtask-body {
+  padding: 6px 10px;
+  border-left: 2px solid var(--border, #2a2a2a);
+  margin-left: 6px;
+}
+.bgtask-summary {
+  color: var(--text-secondary, #aaa);
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+.bgtask-loading {
+  color: var(--text-secondary, #888);
+  font-size: 12px;
+}
+.bgtask-bash-output {
+  white-space: pre-wrap;
+  font-size: 12px;
+  max-height: 320px;
+  overflow: auto;
+}
