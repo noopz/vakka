@@ -322,6 +322,16 @@ export function startPtyIngestServer(
       const sessionId = resolvePidToSession(db, pid);
       if (!sessionId) return new Response("no session", { status: 404 });
       const bodyText = await req.text();
+      if (process.env.VAKKA_INGEST_DEBUG === "1") {
+        try {
+          const d = JSON.parse(bodyText);
+          let k = d?.type ?? "?";
+          if (d?.type === "stream_event") k = `stream_event:${d.event?.type ?? "?"}${d.event?.delta?.type ? "/" + d.event.delta.type : ""}`;
+          logger.info("pty-spawn", `[ingest-debug ${sessionId.slice(0, 8)}] ${subtopic} ← ${k}`);
+        } catch {
+          logger.info("pty-spawn", `[ingest-debug] ${subtopic} ← (non-JSON ${bodyText.length}b)`);
+        }
+      }
       mqttClient.publish(`vakka/sessions/${sessionId}/${subtopic}`, bodyText);
       return new Response("ok");
     },
