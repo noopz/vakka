@@ -20,6 +20,7 @@ import { logger } from "../shared/logger.js";
 import { normalizeSdkEnvelope } from "./message-normalizer.js";
 import { rowToNormalizedMessage } from "./chat-message-projection.js";
 import { ptyRegistry, cardAnswerToKeystrokes, getPtyState } from "./pty-spawn.js";
+import { buildPromptDelivery } from "./pty-input.js";
 import { driveContext, getLastUsage, recordFetchTapUsage } from "./context-driver.js";
 import type {
   EnvelopeSubtopic,
@@ -277,8 +278,20 @@ export function handleEnvelope(
       if (session?.control_mode === "pty-spawned") {
         const handle = ptyRegistry.get(sessionId);
         if (handle) {
-          handle.writeInput(`${data.text}\r`);
-          logger.info("mqtt-handler", `[${sessionId.slice(0, 8)}] pty input → ${data.text.length} chars`);
+          // Newer claude enables bracketed-paste + paste-burst detection: a
+          // glued `text\r` is absorbed as a paste and never submits (the prompt
+          // sticks in the input box). Deliver as an explicit bracketed paste,
+          // let it settle, then send Enter SEPARATELY to submit.
+          const { paste, submit } = buildPromptDelivery(data.text);
+          handle.writeInput(paste);
+          setTimeout(() => {
+            try {
+              handle.writeInput(submit);
+            } catch {
+              /* pty died between paste and submit */
+            }
+          }, 60);
+          logger.info("mqtt-handler", `[${sessionId.slice(0, 8)}] pty input → ${data.text.length} chars (bracketed paste + submit)`);
         }
       }
     }
