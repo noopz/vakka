@@ -186,6 +186,12 @@ export function handleSpawnPtyClaude(
   const logPath = join(logDir, `pty-${startTimeMs}.log`);
   const preloadPath = join(PTY_VAKKA_ROOT, "src", "agent", "cc-pty-preload.js");
 
+  // The first PTY output chunk means claude is up and rendering — flip the
+  // session live. pty-spawned has no SDK `status` message to ride (the wrapper/
+  // RC paths do), so without this a working session sits on "starting" forever.
+  // Guarded to touch the DB once and only while still "starting".
+  let flippedLive = false;
+
   const handle = spawnPtyClaude(
     {
       projectPath,
@@ -198,6 +204,17 @@ export function handleSpawnPtyClaude(
       // Record into the per-session rolling buffer so the /context driver can
       // snapshot output + detect idle, then forward unchanged to MQTT.
       recordPtyData(sessionId, chunk);
+      if (!flippedLive) {
+        flippedLive = true;
+        try {
+          const s = getSession(deps.db, sessionId);
+          if (s && s.status === "starting") {
+            updateSessionStatus(deps.db, sessionId, "running");
+          }
+        } catch {
+          /* db may be closed during shutdown */
+        }
+      }
       deps.publishPtyOut(sessionId, chunk);
     },
   );

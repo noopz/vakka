@@ -630,6 +630,12 @@ export function ChatView() {
   const modeMenuRef = useRef<HTMLDivElement>(null);
   const agentBusy = useSignal(false);
   const busySinceMs = useSignal<number | null>(null);
+  // Newer claude splits ONE logical reply into several `end_turn` segments with
+  // multi-second thinking pauses between them. A turn-end `result` therefore
+  // isn't reliably "fully done" — clearing busy on it leaves a blank gap until
+  // the next segment streams. Defer the busy clear behind a grace timer that any
+  // fresh stream activity cancels; only a genuine end leaves it to fire.
+  const busyClearTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bgTasks = useSignal<BackgroundTask[]>([]);
   const turnInFlight = useSignal(false);
   const queuedMsgs = useSignal<QueuedMessage[]>([]);
@@ -834,6 +840,10 @@ export function ChatView() {
       oldestLoadedId.value = null;
       hasOlderMessages.value = true;
       messageTotal.value = null;
+      if (busyClearTimer.current) {
+        clearTimeout(busyClearTimer.current);
+        busyClearTimer.current = null;
+      }
     };
   }, [sessionId]);
 
@@ -983,6 +993,12 @@ export function ChatView() {
     }
 
     if (data.type === "stream_event") {
+      // Fresh activity — cancel any pending end-of-turn busy clear (a new
+      // assistant segment is starting after an inter-segment pause).
+      if (busyClearTimer.current) {
+        clearTimeout(busyClearTimer.current);
+        busyClearTimer.current = null;
+      }
       if (!agentBusy.value) busySinceMs.value = Date.now();
       agentBusy.value = true;
       const event = data.event;
@@ -1001,14 +1017,23 @@ export function ChatView() {
     }
 
     if (data.type === "result") {
-      agentBusy.value = false;
-      busySinceMs.value = null;
+      // End of a turn SEGMENT. Clear the streaming bubble now (its text has been
+      // committed as an assistant row), but defer clearing busy: claude often
+      // continues with another segment after a short pause. A grace timer keeps
+      // the "thinking…" indicator up across that gap; fresh stream_event activity
+      // cancels it, and a genuine end lets it fire.
       streamingContent.value = "";
       streamingMessageId.value = null;
       cost.value = data.total_cost_usd ?? cost.value;
       if (data.subtype === "success") {
         sessionStatus.value = "running";
       }
+      if (busyClearTimer.current) clearTimeout(busyClearTimer.current);
+      busyClearTimer.current = setTimeout(() => {
+        agentBusy.value = false;
+        busySinceMs.value = null;
+        busyClearTimer.current = null;
+      }, 4000);
       return;
     }
 
@@ -1436,7 +1461,14 @@ export function ChatView() {
           )}
           {messages.value.map(renderMessage)}
           {streamingMessageId.value && <StreamingBlock />}
-          {agentBusy.value && !streamingMessageId.value && busySinceMs.value !== null && currentAction.value !== null && (
+          {/* Show the indicator whenever the agent is busy and not actively
+              streaming text. Newer claude emits a reply as several short
+              assistant blocks with thinking pauses between them; gating on a
+              pending tool (currentAction) left those gaps blank and made the UI
+              look frozen. ThinkingIndicator falls back to "thinking…" when there
+              is no specific action; the preload's end_turn `result` clears
+              agentBusy at true turn end so it never sticks. */}
+          {agentBusy.value && !streamingMessageId.value && busySinceMs.value !== null && (
             <ThinkingIndicator
               sinceMs={busySinceMs.value}
               action={currentAction.value}
@@ -1450,10 +1482,7 @@ export function ChatView() {
         <RichInput
           onSend={(text, images) => handleSend(text, images)}
           onInterrupt={handleInterrupt}
-          isStreaming={
-            !!streamingMessageId.value ||
-            (agentBusy.value && currentAction.value !== null)
-          }
+          isStreaming={!!streamingMessageId.value || agentBusy.value}
           disabled={wsState.value !== "connected"}
           permissionLabel={modeLabels[permissionMode.value] ?? permissionMode.value}
         />

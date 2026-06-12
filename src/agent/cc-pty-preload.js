@@ -84,6 +84,7 @@ export class StreamAssembler {
   _reset() {
     this._msg = null; // { id, role, model, usage }
     this._blocks = new Map(); // index -> {type, text, toolId, toolName, jsonParts:[]}
+    this._stopReason = null; // "end_turn" | "tool_use" | … (from message_delta)
   }
   push(evt) {
     const d = evt?.data;
@@ -118,12 +119,22 @@ export class StreamAssembler {
       case "message_delta": {
         // Final usage (true output_tokens) lands here, NOT in message_start
         // (which carries a stub output_tokens:1). Merge so the assembled
-        // assistant row reports accurate token/cost accounting.
+        // assistant row reports accurate token/cost accounting. The terminal
+        // stop_reason also lands here — capture it to detect true turn end.
         if (d.usage && this._msg) this._msg.usage = { ...this._msg.usage, ...d.usage };
+        if (d.delta?.stop_reason) this._stopReason = d.delta.stop_reason;
         break;
       }
       case "message_stop": {
         out.push(this._assemble());
+        // Signal turn end ONLY when the model actually finished its turn
+        // (stop_reason "end_turn"). On "tool_use" the turn continues after the
+        // local tool round-trip, so we must NOT clear the busy state — that
+        // would drop the thinking indicator mid-turn. A `result` envelope is the
+        // signal the frontend already consumes to clear streaming + busy.
+        if (this._stopReason === "end_turn") {
+          out.push({ type: "result", subtype: "success" });
+        }
         this._reset();
         break;
       }

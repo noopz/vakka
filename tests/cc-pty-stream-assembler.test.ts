@@ -78,6 +78,44 @@ describe("StreamAssembler", () => {
     expect((rows[0] as any).text).toBe("Hello world");
   });
 
+  test("emits a result envelope at turn end (stop_reason end_turn) to clear streaming/busy", () => {
+    const envs = runStream(SSE); // SSE fixture ends with stop_reason:"end_turn"
+    const result = envs.find((e) => e.type === "result");
+    expect(result).toBeDefined();
+    expect(result.subtype).toBe("success");
+    // and it comes AFTER the assembled assistant
+    const idxA = envs.findIndex((e) => e.type === "assistant");
+    const idxR = envs.findIndex((e) => e.type === "result");
+    expect(idxR).toBeGreaterThan(idxA);
+  });
+
+  test("does NOT emit result when stop_reason is tool_use (turn continues after the tool)", () => {
+    const toolTurn = [
+      'event: message_start',
+      'data: {"type":"message_start","message":{"id":"m3","role":"assistant","model":"x"}}',
+      '',
+      'event: content_block_start',
+      'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu","name":"Bash"}}',
+      '',
+      'event: content_block_delta',
+      'data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}',
+      '',
+      'event: content_block_stop',
+      'data: {"type":"content_block_stop","index":0}',
+      '',
+      'event: message_delta',
+      'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}',
+      '',
+      'event: message_stop',
+      'data: {"type":"message_stop"}',
+      '',
+      '',
+    ].join("\n");
+    const envs = runStream(toolTurn);
+    expect(envs.find((e) => e.type === "assistant")).toBeDefined();
+    expect(envs.find((e) => e.type === "result")).toBeUndefined();
+  });
+
   test("includes normal tool_use (Bash) in the assembled message but excludes AskUserQuestion/ExitPlanMode (those are cards)", () => {
     const toolSse = [
       'event: message_start',
