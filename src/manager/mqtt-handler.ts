@@ -21,6 +21,7 @@ import { normalizeSdkEnvelope } from "./message-normalizer.js";
 import { rowToNormalizedMessage } from "./chat-message-projection.js";
 import { ptyRegistry, cardAnswerToKeystrokes, getPtyState } from "./pty-spawn.js";
 import { buildPromptDelivery } from "./pty-input.js";
+import { withPtyLock } from "./pty-lock.js";
 import { driveContext, getLastUsage, recordFetchTapUsage } from "./context-driver.js";
 import type {
   EnvelopeSubtopic,
@@ -208,7 +209,11 @@ export function handleEnvelope(
     }
     const handle = ptyRegistry.get(sessionId);
     if (handle) {
-      handle.writeInput(keys);
+      // Serialized: card-answer keystrokes must not interleave with a chat
+      // paste or an in-flight /context drive on the same PTY.
+      void withPtyLock(sessionId, async () => {
+        handle.writeInput(keys);
+      });
       logger.info(
         "mqtt-handler",
         `[${sessionId.slice(0, 8)}] pty answer → ${JSON.stringify(keys)} for ${toolUseId}`,
@@ -228,6 +233,24 @@ export function handleEnvelope(
   if (subtopic === "cost") {
     logger.debug("mqtt-handler", `[${sessionId.slice(0, 8)}] cost: $${data.cumulative_cost_usd?.toFixed(4) ?? "?"}`);
     updateSessionCost(db, sessionId, data.cumulative_cost_usd);
+    return;
+  }
+
+  if (subtopic === "interrupt") {
+    // Only the sdk-wrapper consumes the interrupt topic itself; for a
+    // pty-spawned session the manager must deliver it — Esc interrupts the
+    // interactive claude's in-flight generation. Without this branch the
+    // frontend's Stop button was a silent no-op for pty sessions.
+    const session = getSession(db, sessionId);
+    if (session?.control_mode === "pty-spawned") {
+      const handle = ptyRegistry.get(sessionId);
+      if (handle) {
+        void withPtyLock(sessionId, async () => {
+          handle.writeInput("\x1b");
+        });
+        logger.info("mqtt-handler", `[${sessionId.slice(0, 8)}] pty interrupt → Esc`);
+      }
+    }
     return;
   }
 
@@ -282,15 +305,17 @@ export function handleEnvelope(
           // glued `text\r` is absorbed as a paste and never submits (the prompt
           // sticks in the input box). Deliver as an explicit bracketed paste,
           // let it settle, then send Enter SEPARATELY to submit.
+          //
+          // The whole paste→settle→submit sequence holds the per-session PTY
+          // lock: without it, a second message arriving inside the settle
+          // window (or a concurrent /context drive / card answer) interleaves
+          // keystrokes and claude receives a glued/corrupted prompt.
           const { paste, submit } = buildPromptDelivery(data.text);
-          handle.writeInput(paste);
-          setTimeout(() => {
-            try {
-              handle.writeInput(submit);
-            } catch {
-              /* pty died between paste and submit */
-            }
-          }, 60);
+          void withPtyLock(sessionId, async () => {
+            handle.writeInput(paste);
+            await new Promise((r) => setTimeout(r, 60));
+            handle.writeInput(submit);
+          });
           logger.info("mqtt-handler", `[${sessionId.slice(0, 8)}] pty input → ${data.text.length} chars (bracketed paste + submit)`);
         }
       }
