@@ -62,26 +62,39 @@ export function spawnPtyClaude(
   const { cmd, env } = buildPtyClaudeArgs(config);
   const logFd = openSync(config.logPath, "w");
 
-  const proc = Bun.spawn(cmd, {
-    cwd: config.projectPath,
-    env,
-    terminal: {
-      cols: config.cols ?? 120,
-      rows: config.rows ?? 40,
-      name: "xterm-256color",
-      data(_t: unknown, chunk: Uint8Array | string) {
-        try {
-          // Raw bytes straight to the debug log — writeSync takes Uint8Array
-          // and string directly, so no per-chunk decode/allocation on this
-          // hot path (the real consumers decode for themselves).
-          writeSync(logFd, chunk as Uint8Array);
-        } catch {
-          // swallow — log fd may have closed
-        }
-        onData(chunk);
+  let proc: ReturnType<typeof Bun.spawn>;
+  try {
+    proc = Bun.spawn(cmd, {
+      cwd: config.projectPath,
+      env,
+      terminal: {
+        cols: config.cols ?? 120,
+        rows: config.rows ?? 40,
+        name: "xterm-256color",
+        data(_t: unknown, chunk: Uint8Array | string) {
+          try {
+            // Raw bytes straight to the debug log — writeSync takes Uint8Array
+            // and string directly, so no per-chunk decode/allocation on this
+            // hot path (the real consumers decode for themselves).
+            writeSync(logFd, chunk as Uint8Array);
+          } catch {
+            // swallow — log fd may have closed
+          }
+          onData(chunk);
+        },
       },
-    },
-  } as Parameters<typeof Bun.spawn>[1]);
+    } as Parameters<typeof Bun.spawn>[1]);
+  } catch (err) {
+    // Synchronous spawn failure (claude not on PATH, PTY alloc failure) — close
+    // the just-opened log fd before rethrowing so it doesn't leak (the exit
+    // handler that would close it never gets attached).
+    try {
+      closeSync(logFd);
+    } catch {
+      /* already closed */
+    }
+    throw err;
+  }
 
   // Close the per-session log fd when claude exits — it was leaked for the
   // life of the manager before (EMFILE trend on long-running managers).
@@ -260,7 +273,9 @@ export function handleSpawnPtyClaude(
   // Guarded to touch the DB once and only while still "starting".
   let flippedLive = false;
 
-  const handle = spawnPtyClaude(
+  let handle: PtyHandle;
+  try {
+    handle = spawnPtyClaude(
     {
       projectPath,
       preloadPath,
@@ -285,7 +300,24 @@ export function handleSpawnPtyClaude(
       }
       deps.publishPtyOut(sessionId, chunk);
     },
-  );
+    );
+  } catch (err) {
+    // Spawn failed outright — mark the session failed and tell the caller,
+    // otherwise the session row sits on "starting" forever and the spawn
+    // command never gets a response (the requester 504s waiting).
+    logger.error("pty-spawn", `Failed to spawn pty-claude for ${projectPath}`, err);
+    try {
+      updateSessionStatus(deps.db, sessionId, "failed");
+    } catch {
+      /* db may be closed during shutdown */
+    }
+    deps.publishResponse(commandId, {
+      ok: false,
+      sessionId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return;
+  }
   ptyRegistry.set(sessionId, handle);
   updateSessionPid(deps.db, sessionId, handle.pid);
 
