@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
-import { mkdirSync, openSync, writeSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import type { MqttClient } from "mqtt";
 import {
@@ -8,11 +9,13 @@ import {
   getActiveSessions,
   getSession,
   updateSessionPid,
+  updateSessionSdkId,
   updateSessionStatus,
 } from "../db/queries.js";
 import { logger } from "../shared/logger.js";
 import { answerToKeys } from "../agent/pty-answer-keys.js";
 import { clearContextDriveState, clearFetchTapUsage } from "./context-driver.js";
+import { clearPtyLock } from "./pty-lock.js";
 
 // The only subtopics the pty preload is allowed to publish to. Prevents a
 // local process from POSTing to sensitive topics (input/kill/status/etc.).
@@ -68,10 +71,10 @@ export function spawnPtyClaude(
       name: "xterm-256color",
       data(_t: unknown, chunk: Uint8Array | string) {
         try {
-          // Best-effort decode for the debug log only; the real consumer gets
-          // the raw chunk via onData and decodes with StreamDecoder.
-          const s = typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk);
-          writeSync(logFd, s);
+          // Raw bytes straight to the debug log — writeSync takes Uint8Array
+          // and string directly, so no per-chunk decode/allocation on this
+          // hot path (the real consumers decode for themselves).
+          writeSync(logFd, chunk as Uint8Array);
         } catch {
           // swallow — log fd may have closed
         }
@@ -79,6 +82,16 @@ export function spawnPtyClaude(
       },
     },
   } as Parameters<typeof Bun.spawn>[1]);
+
+  // Close the per-session log fd when claude exits — it was leaked for the
+  // life of the manager before (EMFILE trend on long-running managers).
+  (proc.exited as Promise<number>).finally(() => {
+    try {
+      closeSync(logFd);
+    } catch {
+      /* already closed */
+    }
+  });
 
   const pid = proc.pid;
   logger.info(
@@ -125,16 +138,27 @@ const PTY_BUF_CAP = 64 * 1024; // keep only the last ~64KB to avoid unbounded gr
 interface PtyState {
   buf: string;
   lastDataAt: number;
+  // Per-session STREAMING decoder: a multibyte char split across chunk
+  // boundaries must carry over (decode with {stream:true}), or it becomes
+  // U+FFFD in the buffer and breaks the /context render parse (e.g. the "❯"
+  // prompt marker is 3 bytes). One decoder per session — a shared one would
+  // mix partial-sequence state between concurrently streaming sessions.
+  decoder: TextDecoder;
 }
 const ptyState = new Map<string, PtyState>();
-const ptyDecoder = new TextDecoder();
 
 export function recordPtyData(sessionId: string, chunk: Uint8Array | string): void {
-  const text = typeof chunk === "string" ? chunk : ptyDecoder.decode(chunk);
-  const prev = ptyState.get(sessionId);
-  let buf = (prev?.buf ?? "") + text;
+  let state = ptyState.get(sessionId);
+  if (!state) {
+    state = { buf: "", lastDataAt: 0, decoder: new TextDecoder() };
+    ptyState.set(sessionId, state);
+  }
+  const text =
+    typeof chunk === "string" ? chunk : state.decoder.decode(chunk, { stream: true });
+  let buf = state.buf + text;
   if (buf.length > PTY_BUF_CAP) buf = buf.slice(buf.length - PTY_BUF_CAP);
-  ptyState.set(sessionId, { buf, lastDataAt: Date.now() });
+  state.buf = buf;
+  state.lastDataAt = Date.now();
 }
 
 export function getPtyState(sessionId: string): { buf: string; lastDataAt: number } | undefined {
@@ -145,6 +169,50 @@ export interface SpawnPtyDeps {
   db: Database;
   publishResponse: (commandId: string, payload: Record<string, unknown>) => void;
   publishPtyOut: (sessionId: string, chunk: Uint8Array | string) => void;
+}
+
+// Resolve the CLI's SDK session id (the jsonl uuid) for a spawned pty claude.
+//
+// The preload taps /v1/messages and never sees a system/init envelope (that's
+// an SDK-wrapper shape), so without this the session row keeps a NULL
+// sdk_session_id — which silently breaks resume (handleResume's guard) AND the
+// background-tasks/queued-messages panel (chat-view gates its poll on it).
+// CC writes ~/.claude/sessions/<pid>.json shortly after startup carrying
+// `sessionId`; poll it like rc-attached's awaitManifestForPid does, with the
+// same embedded-pid match to guard against a stale manifest from a reused PID.
+export async function awaitPtySdkSessionId(
+  pid: number,
+  exited: Promise<unknown>,
+  opts: { sessionsDir?: string; timeoutMs?: number; pollMs?: number } = {},
+): Promise<string | null> {
+  const sessionsDir = opts.sessionsDir ?? join(homedir(), ".claude", "sessions");
+  const timeoutMs = opts.timeoutMs ?? 20_000;
+  const pollMs = opts.pollMs ?? 250;
+  const manifestPath = join(sessionsDir, `${pid}.json`);
+  const deadline = Date.now() + timeoutMs;
+  let exitedFlag = false;
+  exited.then(
+    () => {
+      exitedFlag = true;
+    },
+    () => {
+      exitedFlag = true;
+    },
+  );
+
+  while (Date.now() < deadline) {
+    if (exitedFlag) return null;
+    try {
+      const data = JSON.parse(readFileSync(manifestPath, "utf-8")) as Record<string, unknown>;
+      if (data.pid === pid && typeof data.sessionId === "string" && data.sessionId) {
+        return data.sessionId;
+      }
+    } catch {
+      // manifest not written yet — keep polling
+    }
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+  return null;
 }
 
 export function handleSpawnPtyClaude(
@@ -221,11 +289,25 @@ export function handleSpawnPtyClaude(
   ptyRegistry.set(sessionId, handle);
   updateSessionPid(deps.db, sessionId, handle.pid);
 
+  // Resolve the CLI's SDK session id from its ~/.claude/sessions manifest
+  // (fire-and-forget; the preload never emits an init envelope to carry it).
+  // Without this, resume + the background-tasks panel are dead for pty rows.
+  void awaitPtySdkSessionId(handle.pid, handle.exited).then((sdkId) => {
+    if (!sdkId) return;
+    try {
+      updateSessionSdkId(deps.db, sessionId, sdkId);
+      logger.info("pty-spawn", `[${sessionId.slice(0, 8)}] sdk_session_id=${sdkId} (manifest)`);
+    } catch {
+      /* db may be closed during shutdown */
+    }
+  });
+
   handle.exited.finally(() => {
     ptyRegistry.delete(sessionId);
     ptyState.delete(sessionId);
     clearFetchTapUsage(sessionId);
     clearContextDriveState(sessionId);
+    clearPtyLock(sessionId);
     try {
       const s = getSession(deps.db, sessionId);
       // Only transition if still marked live — don't stomp an already-reaped/failed row.
