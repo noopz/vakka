@@ -102,6 +102,20 @@ export function discoverTasksDir(
     tasksDirMemo.delete(memoKey);
   }
   const projTmp = join(tmpRoot, projectKey);
+
+  // Newer claude: the runner dir IS the session id, so the registry lives at
+  // <tmpRoot>/<projectKey>/<sessionId>/tasks. Prefer this direct path. It also
+  // fixes discovery for a session that has only background bash (b*) and no Task
+  // subagent yet — the symlink walk below needs an a* symlink to correlate a
+  // runner back to the session, so a bash-only session was previously invisible.
+  const direct = join(projTmp, sessionId, "tasks");
+  if (existsSync(direct)) {
+    tasksDirMemo.set(memoKey, direct);
+    return direct;
+  }
+
+  // Fallback (older claude): runner id != session id — correlate by resolving an
+  // a* subagent symlink back into this session's subagents dir.
   const wantPrefix = resolve(join(opts.projectsRoot, projectKey, sessionId, "subagents"));
   let runners: string[];
   try {

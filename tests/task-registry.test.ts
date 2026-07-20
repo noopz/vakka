@@ -126,3 +126,35 @@ describe("discoverTasksDir / listBashTasks", () => {
     expect(discoverTasksDir(SESSION, KEY, { projectsRoot: root, tmpRoot: "/no/such" })).toBeNull();
   });
 });
+
+// Newer claude: the runner dir IS the session id, and a session can have only
+// background bash (b*) with no Task subagent — so there is no a* symlink to
+// correlate. Discovery must find the tasks dir by direct path regardless.
+describe("discoverTasksDir: direct session-id layout (bash-only, no subagent)", () => {
+  const S2 = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+  let root2: string;
+  let tmp2: string;
+
+  beforeAll(() => {
+    root2 = mkdtempSync(join(tmpdir(), "vakka-pr2-"));
+    tmp2 = mkdtempSync(join(tmpdir(), "vakka-tmp2-"));
+    // <tmpRoot>/<key>/<sessionId>/tasks with ONLY a bash output — no subagents
+    // dir, no symlink. The old symlink walk would return null here.
+    const tasks = join(tmp2, KEY, S2, "tasks");
+    mkdirSync(tasks, { recursive: true });
+    writeFileSync(join(tasks, "bxyz.output"), "bash stdout\n");
+  });
+
+  afterAll(() => {
+    rmSync(root2, { recursive: true, force: true });
+    rmSync(tmp2, { recursive: true, force: true });
+  });
+
+  test("finds the tasks dir by session-id path and lists the bash task", () => {
+    const dir = discoverTasksDir(S2, KEY, { projectsRoot: root2, tmpRoot: tmp2 });
+    expect(dir).toBe(join(tmp2, KEY, S2, "tasks"));
+    const bash = listBashTasks(dir!);
+    expect(bash).toHaveLength(1);
+    expect(bash[0].taskId).toBe("bxyz");
+  });
+});
