@@ -50,10 +50,18 @@ export function parseTaskNotifications(records: any[]): Map<string, TaskNotifica
       let usage: TaskNotification["usage"] = null;
       const usageBlock = tag(block, "usage");
       if (usageBlock) {
-        const tokens = Number(tag(usageBlock, "subagent_tokens")?.trim() ?? "");
-        const toolUses = Number(tag(usageBlock, "tool_uses")?.trim() ?? "");
-        const durationMs = Number(tag(usageBlock, "duration_ms")?.trim() ?? "");
-        if ([tokens, toolUses, durationMs].every(Number.isFinite)) {
+        // A MISSING sub-tag must yield null usage, not a fabricated zero —
+        // Number("") is 0 (finite), so parse each tag to null when absent.
+        const num = (name: string): number | null => {
+          const raw = tag(usageBlock, name)?.trim();
+          if (!raw) return null;
+          const n = Number(raw);
+          return Number.isFinite(n) ? n : null;
+        };
+        const tokens = num("subagent_tokens");
+        const toolUses = num("tool_uses");
+        const durationMs = num("duration_ms");
+        if (tokens !== null && toolUses !== null && durationMs !== null) {
           usage = { tokens, toolUses, durationMs };
         }
       }
@@ -70,6 +78,13 @@ export function parseTaskNotifications(records: any[]): Map<string, TaskNotifica
   return map;
 }
 
+// The resolved tasks dir is constant for a session's lifetime, but discovery
+// is a readdir+lstat+readlink walk over every runner dir — re-run every 4s by
+// the background-tasks poll and again by every bash-task fetch. Memoize per
+// (session, projectKey); validate hits with one existsSync (registry cleared
+// on reboot / tmp clean).
+const tasksDirMemo = new Map<string, string>();
+
 /** Find the tmp tasks dir whose a* symlinks resolve into this session's subagents dir. */
 export function discoverTasksDir(
   sessionId: string,
@@ -77,6 +92,15 @@ export function discoverTasksDir(
   opts: DiscoverOpts,
 ): string | null {
   const tmpRoot = opts.tmpRoot ?? TMP_ROOT_DEFAULT;
+  // Key on tmpRoot too: discovery walks <tmpRoot>/<key>/*, so a different
+  // tmpRoot is a different lookup — omitting it lets one tmpRoot's result
+  // shadow another's (in prod tmpRoot is constant, but tests vary it).
+  const memoKey = `${tmpRoot}:${projectKey}:${sessionId}`;
+  const memo = tasksDirMemo.get(memoKey);
+  if (memo) {
+    if (existsSync(memo)) return memo;
+    tasksDirMemo.delete(memoKey);
+  }
   const projTmp = join(tmpRoot, projectKey);
   const wantPrefix = resolve(join(opts.projectsRoot, projectKey, sessionId, "subagents"));
   let runners: string[];
@@ -104,7 +128,10 @@ export function discoverTasksDir(
       if (!isLink) continue;
       try {
         const target = resolve(dirname(full), readlinkSync(full));
-        if (target.startsWith(wantPrefix)) return tasksDir;
+        if (target.startsWith(wantPrefix)) {
+          tasksDirMemo.set(memoKey, tasksDir);
+          return tasksDir;
+        }
       } catch {
         // dangling link — ignore
       }

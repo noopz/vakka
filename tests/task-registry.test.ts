@@ -46,6 +46,20 @@ describe("parseTaskNotifications", () => {
     expect(b.usage).toBeNull();
   });
 
+  test("partial <usage> block (missing sub-tag) yields usage null, not fabricated zeros", () => {
+    const records = [
+      {
+        type: "queue-operation",
+        content:
+          "<task-notification><task-id>a9</task-id><status>completed</status>" +
+          "<usage><subagent_tokens>100</subagent_tokens><tool_uses>5</tool_uses></usage>" + // no duration_ms
+          "</task-notification>",
+      },
+    ];
+    const map = parseTaskNotifications(records);
+    expect(map.get("a9")?.usage).toBeNull();
+  });
+
   test("malformed block is skipped, others kept", () => {
     const records = [
       { type: "queue-operation", content: "<task-notification>garbage no id</task-notification>" },
