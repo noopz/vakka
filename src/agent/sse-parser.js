@@ -6,12 +6,13 @@ export class SseParser {
   push(chunk) {
     this._buf += chunk;
     const events = [];
-    let idx;
     // SSE events are separated by a blank line ("\n\n").
-    while ((idx = this._buf.indexOf("\n\n")) !== -1) {
+    let idx = this._buf.indexOf("\n\n");
+    while (idx !== -1) {
       const block = this._buf.slice(0, idx);
       this._buf = this._buf.slice(idx + 2);
       events.push(this._parseBlock(block));
+      idx = this._buf.indexOf("\n\n");
     }
     return events;
   }

@@ -72,6 +72,8 @@ function AdoptProjectModal({
   };
 
   return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: click-outside-to-dismiss backdrop; the modal itself holds the focusable controls.
+    // biome-ignore lint/a11y/useKeyWithClickEvents: backdrop is a mouse-only dismiss affordance, not a keyboard target.
     <div
       class="modal-overlay"
       onClick={(e) => {
