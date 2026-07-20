@@ -64,6 +64,16 @@ function managerOfflineGuard(res: any): boolean {
 export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: CcRcRelay): Router {
   const router = Router();
 
+  // One persistent subscription to the command-response topic for the router's
+  // lifetime. Per-request waiters (spawn, auto-resume) attach a commandId-filtered
+  // `message` listener and remove ONLY their own on settle — they must never
+  // unsubscribe the topic: mqtt unsubscribe isn't ref-counted, so the first
+  // waiter to finish would tear down delivery for every other in-flight waiter,
+  // 504ing them (two overlapping POST /sessions, or a spawn racing an auto-resume).
+  mqttClient.subscribe(commandTopics.response, (err) => {
+    if (err) logger.error("api", "Failed to subscribe to command response topic", err);
+  });
+
   // ── Health ───────────────────────────────────────────────────────────
 
   router.get("/health", (_req, res) => {
@@ -386,7 +396,6 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
     const timeout = setTimeout(() => {
       if (settled) return;
       settled = true;
-      mqttClient.unsubscribe(responseTopic);
       mqttClient.removeListener("message", onMessage);
       res.status(504).json({ error: "Spawn command timed out" });
     }, 10_000);
@@ -399,7 +408,6 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
-        mqttClient.unsubscribe(responseTopic);
         mqttClient.removeListener("message", onMessage);
         res.json(data.session ?? data);
       } catch (err) {
@@ -407,25 +415,14 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
       }
     }
 
-    mqttClient.subscribe(responseTopic, (err) => {
-      if (err) {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timeout);
-        logger.error("api", "Failed to subscribe to response topic", err);
-        res.status(500).json({ error: "Failed to subscribe for spawn response" });
-        return;
-      }
-
-      mqttClient.on("message", onMessage);
-
-      mqttClient.publish(
-        commandTopics.spawn,
-        JSON.stringify({ commandId, projectPath, model, resumeSessionId, resumedFromVakkaId: resumeFrom, forkSession, forkedFromSdkId, ...(controlMode ? { controlMode } : {}) }),
-      );
-
-      logger.info("api", `Spawn command sent: ${commandId} for ${projectPath}`);
-    });
+    // Uses the router's persistent response subscription — attach only our own
+    // listener + publish; never (un)subscribe per-request (see B2 above).
+    mqttClient.on("message", onMessage);
+    mqttClient.publish(
+      commandTopics.spawn,
+      JSON.stringify({ commandId, projectPath, model, resumeSessionId, resumedFromVakkaId: resumeFrom, forkSession, forkedFromSdkId, ...(controlMode ? { controlMode } : {}) }),
+    );
+    logger.info("api", `Spawn command sent: ${commandId} for ${projectPath}`);
   });
 
   router.post("/sessions/:id/kill", (req, res) => {
@@ -802,7 +799,6 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
       const timeout = setTimeout(() => {
         if (settled) return;
         settled = true;
-        mqttClient.unsubscribe(responseTopic);
         mqttClient.removeListener("message", onMessage);
         res.status(504).json({ error: "Auto-resume timed out" });
       }, 15_000);
@@ -815,7 +811,6 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
           if (settled) return;
           settled = true;
           clearTimeout(timeout);
-          mqttClient.unsubscribe(responseTopic);
           mqttClient.removeListener("message", onMessage);
           if (!data.ok) {
             res.status(500).json({ error: data.error ?? "Auto-resume failed" });
@@ -913,24 +908,14 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
         }
       }
 
-      mqttClient.subscribe(responseTopic, (err) => {
-        if (err) {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timeout);
-          res.status(500).json({ error: "Failed to subscribe for auto-resume response" });
-          return;
-        }
-        mqttClient.on("message", onMessage);
-        mqttClient.publish(
-          commandTopics.resume,
-          JSON.stringify({ commandId, sessionId }),
-        );
-        logger.info(
-          "api",
-          `Auto-resume (in-place) for dead session ${sessionId.slice(0, 8)} (sdk=${session.sdk_session_id?.slice(0, 8)})`,
-        );
-      });
+      // Uses the router's persistent response subscription (see B2) — attach our
+      // listener + publish; no per-request (un)subscribe.
+      mqttClient.on("message", onMessage);
+      mqttClient.publish(commandTopics.resume, JSON.stringify({ commandId, sessionId }));
+      logger.info(
+        "api",
+        `Auto-resume (in-place) for dead session ${sessionId.slice(0, 8)} (sdk=${session.sdk_session_id?.slice(0, 8)})`,
+      );
       return;
     }
 
