@@ -1,7 +1,7 @@
 import { Router } from "express";
 import type { Database } from "bun:sqlite";
 import type { MqttClient } from "mqtt";
-import { readdirSync, existsSync, readFileSync } from "node:fs";
+import { readdirSync, existsSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { homedir } from "node:os";
 import { topics, commandTopics } from "../shared/mqtt.js";
@@ -22,7 +22,8 @@ import {
 } from "../manager/task-registry.js";
 import { mergeBackgroundTasks, detectTurnInFlight } from "../manager/background-tasks.js";
 import { parseQueuedMessages } from "../manager/queued-messages.js";
-import type { TaskNotification } from "../shared/background-task-types.js";
+import { readJsonlRecordsCached } from "../manager/jsonl-cache.js";
+import { isUuid } from "../shared/uuid.js";
 import { listProjectSessions } from "../manager/session-listing.js";
 import { projectKeyForCwd } from "../manager/project-key.js";
 import { buildSlugMap } from "../manager/project-slug.js";
@@ -568,7 +569,7 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
         res.status(400).json({ error: "projectPath query param is required" });
         return;
       }
-      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(sdkId)) {
+      if (!isUuid(sdkId)) {
         res.status(400).json({ error: "invalid session id" });
         return;
       }
@@ -584,19 +585,13 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
 
       const projectKey = projectKeyForCwd(projectPath);
       const filePath = join(homedir(), ".claude", "projects", projectKey, `${sdkId}.jsonl`);
-      if (!existsSync(filePath)) {
+      // mtime+size-keyed cache: this route is live-polled every 2s per open
+      // snoop tab; without the cache every tick re-read + re-parsed the whole
+      // multi-MB file synchronously even when nothing changed.
+      const allRecords = readJsonlRecordsCached(filePath);
+      if (!allRecords) {
         res.status(404).json({ error: "transcript not found" });
         return;
-      }
-      const text = readFileSync(filePath, "utf8");
-      const allRecords: any[] = [];
-      for (const line of text.split("\n")) {
-        if (!line) continue;
-        try {
-          allRecords.push(JSON.parse(line));
-        } catch {
-          // skip malformed
-        }
       }
       const total = allRecords.length;
       const end = before != null && Number.isFinite(before)
@@ -633,7 +628,7 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
         res.status(400).json({ error: "projectPath query param is required" });
         return;
       }
-      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(sdkId)) {
+      if (!isUuid(sdkId)) {
         res.status(400).json({ error: "invalid session id" });
         return;
       }
@@ -641,20 +636,11 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
       const subs = await listSubagents(sdkId, projectKey);
 
       // Parse <task-notification> records from the parent jsonl (if present).
+      // Cached by mtime+size — this route is polled every 4s per open tab and
+      // previously re-read + re-parsed the whole file synchronously each tick.
       const parentPath = join(homedir(), ".claude", "projects", projectKey, `${sdkId}.jsonl`);
-      let notifications = new Map<string, TaskNotification>();
-      const parentRecords: any[] = [];
-      if (existsSync(parentPath)) {
-        for (const line of readFileSync(parentPath, "utf8").split("\n")) {
-          if (!line) continue;
-          try {
-            parentRecords.push(JSON.parse(line));
-          } catch {
-            /* skip malformed line */
-          }
-        }
-        notifications = parseTaskNotifications(parentRecords);
-      }
+      const parentRecords: any[] = readJsonlRecordsCached(parentPath) ?? [];
+      const notifications = parseTaskNotifications(parentRecords);
 
       const tasksDir = discoverTasksDir(sdkId, projectKey, {
         projectsRoot: join(homedir(), ".claude/projects"),
@@ -882,15 +868,22 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
                   `[${sessionId.slice(0, 8)}] auto-resumed as rc-spawned ${resumedId.slice(0, 8)} — user: "${text.slice(0, 100)}"`,
                 );
               } else {
-                // Not an rc session (e.g. pty-spawned, which also resumes under
-                // a new id). Deliver the buffered prompt via the input topic;
-                // the manager's input handler writes it to the new PTY's stdin.
-                const t = topics(resumedId);
-                mqttClient.publish(t.input, JSON.stringify({ text, images }));
-                logger.info(
+                // rc-spawned resume whose relay never registered the new CC
+                // instance. There is NO delivery path here — the input topic
+                // has no consumer for rc sessions (pty-spawned was already
+                // short-circuited above) — so surface the failure instead of
+                // returning ok:true while the message silently vanishes.
+                logger.warn(
                   "api",
-                  `[${sessionId.slice(0, 8)}] auto-resumed as new session ${resumedId.slice(0, 8)} (non-rc) — user: "${text.slice(0, 100)}"`,
+                  `[${sessionId.slice(0, 8)}] rc-spawned resume ${resumedId.slice(0, 8)} is up but the relay never registered it — first message NOT delivered`,
                 );
+                res.status(502).json({
+                  error:
+                    "Session resumed, but the RC relay did not register it in time — your message was not delivered. Please resend.",
+                  sessionId: resumedId,
+                  resumed: true,
+                });
+                return;
               }
               res.json({ ok: true, sessionId: resumedId, resumed: true });
             })();
