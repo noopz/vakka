@@ -89,6 +89,20 @@ describe("StreamAssembler", () => {
     expect(idxR).toBeGreaterThan(idxA);
   });
 
+  test("emits result for OTHER terminal stops (max_tokens) so busy can't stick", () => {
+    const maxTok = SSE.replace('"stop_reason":"end_turn"', '"stop_reason":"max_tokens"');
+    const envs = runStream(maxTok);
+    const result = envs.find((e) => e.type === "result");
+    expect(result).toBeDefined();
+    expect(result.subtype).toBe("max_tokens");
+  });
+
+  test("does NOT emit result on pause_turn (server-side continuation)", () => {
+    const paused = SSE.replace('"stop_reason":"end_turn"', '"stop_reason":"pause_turn"');
+    const envs = runStream(paused);
+    expect(envs.find((e) => e.type === "result")).toBeUndefined();
+  });
+
   test("does NOT emit result when stop_reason is tool_use (turn continues after the tool)", () => {
     const toolTurn = [
       'event: message_start',

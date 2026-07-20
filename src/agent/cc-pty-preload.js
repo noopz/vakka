@@ -127,13 +127,18 @@ export class StreamAssembler {
       }
       case "message_stop": {
         out.push(this._assemble());
-        // Signal turn end ONLY when the model actually finished its turn
-        // (stop_reason "end_turn"). On "tool_use" the turn continues after the
-        // local tool round-trip, so we must NOT clear the busy state — that
-        // would drop the thinking indicator mid-turn. A `result` envelope is the
-        // signal the frontend already consumes to clear streaming + busy.
-        if (this._stopReason === "end_turn") {
-          out.push({ type: "result", subtype: "success" });
+        // Signal turn end on ANY terminal stop. On "tool_use" (local tool
+        // round-trip pending) and "pause_turn" (server-side continuation) the
+        // turn continues, so we must NOT clear busy — that would drop the
+        // thinking indicator mid-turn. Everything else (end_turn, max_tokens,
+        // stop_sequence, refusal, future reasons) is terminal: without a
+        // `result` the frontend's busy/Stop state would stick forever, since
+        // pty mode has no status envelope to rescue it.
+        if (this._stopReason && this._stopReason !== "tool_use" && this._stopReason !== "pause_turn") {
+          out.push({
+            type: "result",
+            subtype: this._stopReason === "end_turn" ? "success" : this._stopReason,
+          });
         }
         this._reset();
         break;
@@ -315,6 +320,13 @@ if (!DISABLED && isClaude) {
             try {
               reader.releaseLock();
             } catch {}
+            // Stream ended without a message_stop (network drop, abort,
+            // gateway error mid-message): _msg is still set. Emit a result so
+            // the frontend's busy/Stop state doesn't stick forever — there is
+            // no other turn-end signal in pty mode.
+            if (asm._msg) {
+              post(`/pty-ingest/${PID}/output`, { type: "result", subtype: "aborted" });
+            }
           }
         })().catch(() => {});
       } catch {}
