@@ -1,4 +1,5 @@
 import { parseContext } from "../agent/context-parser.js";
+import { withPtyLock } from "./pty-lock.js";
 import { logger } from "../shared/logger.js";
 import type { MQTTContextMessage } from "../shared/types.js";
 import type { SlashCommand } from "../shared/slash-commands.js";
@@ -137,9 +138,12 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 export function captureSince(before: string, after: string): string {
   if (before === "") return after;
   if (after.startsWith(before)) return after.slice(before.length);
-  // before's front was trimmed. Use a tail of `before` as an anchor.
+  // before's front was trimmed. Use a tail of `before` as an anchor — the
+  // FIRST occurrence: the anchor is the pre-drive idle prompt box, and claude
+  // can redraw a byte-identical prompt box at the END of the new render;
+  // lastIndexOf would anchor on that redraw and discard the whole capture.
   const anchor = before.slice(-256);
-  const idx = after.lastIndexOf(anchor);
+  const idx = after.indexOf(anchor);
   if (idx >= 0) return after.slice(idx + anchor.length);
   return after; // no overlap (heavy trim) — whole final buffer is the best guess
 }
@@ -204,54 +208,61 @@ export async function driveContext(sessionId: string, deps: DriveContextDeps): P
     // the wrong offset after a trim — silently capturing a partial render on
     // long sessions. Diffing by content survives trims.
     const before = st0.buf;
-    // Type the command CHARACTER-BY-CHARACTER, then send Enter SEPARATELY.
-    // A single glued write of "/context\r" is NOT recognized as a slash command
-    // by claude's Ink input — it gets submitted as a chat prompt instead (the
-    // `/`-autocomplete only engages when chars arrive as discrete keystrokes).
-    // Proven: glued → 0-byte render; char-by-char + separate Enter → full render.
-    for (const ch of "/context") {
-      deps.writeInput(ch);
-      await sleep(KEYSTROKE_GAP_MS);
-    }
-    await sleep(250); // let the autocomplete menu settle before submitting
-    deps.writeInput("\r");
-
-    // Wait for the render to COMPLETE. /context streams in waves with pauses
-    // >SETTLE_MS between sections (gauge → categories → MCP → skills → built-in),
-    // so a naive "quiet for SETTLE_MS" check fires mid-render and captures a
-    // partial. Instead, wait until the captured region shows the end-of-render
-    // signal: the input prompt box has re-appeared AFTER substantial content.
-    // Fall back to the hard timeout. The end marker is a separator line followed
-    // by the `❯` prompt, which only re-renders once the whole panel is drawn.
-    const deadline = Date.now() + DRIVE_TIMEOUT_MS;
-    await sleep(SETTLE_MS);
-    const renderComplete = (cap: string): boolean => {
-      // The command tree ends at Built-in's last items; the panel then redraws
-      // the prompt. Require BOTH the built-in command group (deepest section)
-      // AND a trailing prompt line, so we don't stop before the tree finishes.
-      const plain = cap.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
-      return /Built-in/.test(plain) && /❯/.test(plain.slice(plain.lastIndexOf("Built-in")));
-    };
     let captured = "";
-    while (Date.now() < deadline) {
-      const st = deps.getPtyState(sessionId);
-      captured = st ? captureSince(before, st.buf) : "";
-      const quiet = st && Date.now() - st.lastDataAt > SETTLE_MS;
-      // Done when the render is structurally complete, OR it's been quiet for a
-      // good while (covers renders with no Built-in group, e.g. odd configs).
-      if (renderComplete(captured)) break;
-      // Fallback for renders with no Built-in group (e.g. all commands disabled):
-      // break once output has been quiet a while past the drive start. Uses the
-      // local driveStart (not a map lookup) so session-exit mid-drive can't NaN.
-      if (quiet && Date.now() - driveStart > 3000) break;
-      await sleep(120);
-    }
+    // Hold the per-session PTY write lock for the entire keystroke→Esc window:
+    // a chat paste or card answer landing mid-"/context" typing (or while the
+    // panel is rendering, before the Esc) interleaves keystrokes and submits a
+    // corrupted prompt to the model.
+    await withPtyLock(sessionId, async () => {
+      // Type the command CHARACTER-BY-CHARACTER, then send Enter SEPARATELY.
+      // A single glued write of "/context\r" is NOT recognized as a slash command
+      // by claude's Ink input — it gets submitted as a chat prompt instead (the
+      // `/`-autocomplete only engages when chars arrive as discrete keystrokes).
+      // Proven: glued → 0-byte render; char-by-char + separate Enter → full render.
+      for (const ch of "/context") {
+        deps.writeInput(ch);
+        await sleep(KEYSTROKE_GAP_MS);
+      }
+      await sleep(250); // let the autocomplete menu settle before submitting
+      deps.writeInput("\r");
 
-    const stFinal = deps.getPtyState(sessionId);
-    captured = stFinal ? captureSince(before, stFinal.buf) : captured;
+      // Wait for the render to COMPLETE. /context streams in waves with pauses
+      // >SETTLE_MS between sections (gauge → categories → MCP → skills → built-in),
+      // so a naive "quiet for SETTLE_MS" check fires mid-render and captures a
+      // partial. Instead, wait until the captured region shows the end-of-render
+      // signal: the input prompt box has re-appeared AFTER substantial content.
+      // Fall back to the hard timeout. The end marker is a separator line followed
+      // by the `❯` prompt, which only re-renders once the whole panel is drawn.
+      const deadline = Date.now() + DRIVE_TIMEOUT_MS;
+      await sleep(SETTLE_MS);
+      const renderComplete = (cap: string): boolean => {
+        // The command tree ends at Built-in's last items; the panel then redraws
+        // the prompt. Require BOTH the built-in command group (deepest section)
+        // AND a trailing prompt line, so we don't stop before the tree finishes.
+        // biome-ignore lint/suspicious/noControlCharactersInRegex: matching the ANSI ESC (\x1b) control byte is the point — stripping terminal escape sequences.
+        const plain = cap.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+        return /Built-in/.test(plain) && /❯/.test(plain.slice(plain.lastIndexOf("Built-in")));
+      };
+      while (Date.now() < deadline) {
+        const st = deps.getPtyState(sessionId);
+        captured = st ? captureSince(before, st.buf) : "";
+        const quiet = st && Date.now() - st.lastDataAt > SETTLE_MS;
+        // Done when the render is structurally complete, OR it's been quiet for a
+        // good while (covers renders with no Built-in group, e.g. odd configs).
+        if (renderComplete(captured)) break;
+        // Fallback for renders with no Built-in group (e.g. all commands disabled):
+        // break once output has been quiet a while past the drive start. Uses the
+        // local driveStart (not a map lookup) so session-exit mid-drive can't NaN.
+        if (quiet && Date.now() - driveStart > 3000) break;
+        await sleep(120);
+      }
 
-    // Dismiss the render so the session stays usable (Esc).
-    deps.writeInput("\x1b");
+      const stFinal = deps.getPtyState(sessionId);
+      captured = stFinal ? captureSince(before, stFinal.buf) : captured;
+
+      // Dismiss the render so the session stays usable (Esc).
+      deps.writeInput("\x1b");
+    });
 
     const { context, commands, usedFallback } = contextPublishDecision(
       captured,
