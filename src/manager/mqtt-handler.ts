@@ -342,8 +342,11 @@ export function handleEnvelope(
     // Capture the most recent fetch-tap usage (assembled assistant envelope
     // carries message.usage + message.model) so the /context fallback gauge has
     // a token figure when the render can't be parsed. Defensive: records only
-    // when usage.input_tokens is present.
-    recordFetchTapUsage(sessionId, data);
+    // when usage.input_tokens is present. Gated to OWNED pty sessions
+    // (ptyRegistry): only they drive /context, and only their exit clears the
+    // map — recording for every wrapper/RC/external session would leak one
+    // never-freed entry per session for the manager's lifetime.
+    if (ptyRegistry.has(sessionId)) recordFetchTapUsage(sessionId, data);
     const outputType = data?.type;
     if (outputType === "system" && data?.subtype === "init" && typeof data?.session_id === "string") {
       updateSessionSdkId(db, sessionId, data.session_id);
