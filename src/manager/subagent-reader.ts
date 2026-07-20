@@ -12,6 +12,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { NormalizedMessage } from "../shared/message-types.js";
 import type { SubagentSummary } from "../shared/background-task-types.js";
+import { parseJsonLines } from "../shared/jsonl.js";
+import { cleanUserText } from "./external-transcripts.js";
 import { decodeTranscript } from "./transcript-decoder.js";
 
 interface Opts {
@@ -25,31 +27,22 @@ function subagentsDir(projectsRoot: string, projectKey: string, sessionId: strin
   return join(projectsRoot, projectKey, sessionId, "subagents");
 }
 
-function parseLines(text: string): any[] {
-  const out: any[] = [];
-  for (const line of text.split("\n")) {
-    if (!line) continue;
-    try {
-      out.push(JSON.parse(line));
-    } catch {
-      // skip malformed / partial trailing line (agent may be mid-write)
-    }
-  }
-  return out;
-}
-
+// First user message = the Task prompt. Routed through cleanUserText (same
+// cleaning the session-list previews use) so XML-ish wrappers like
+// <system-reminder> don't render raw in the task tree title, and capped the
+// same way (200 chars).
 function firstUserText(records: any[]): string | null {
   for (const r of records) {
     if (r?.type !== "user") continue;
     const c = r.message?.content;
-    if (typeof c === "string" && c.trim()) return c.trim();
+    if (typeof c === "string" && c.trim()) return cleanUserText(c);
     if (Array.isArray(c)) {
       const t = c
         .filter((b: any) => b?.type === "text")
         .map((b: any) => b.text)
         .join(" ")
         .trim();
-      if (t) return t;
+      if (t) return cleanUserText(t);
     }
   }
   return null;
@@ -137,7 +130,7 @@ export async function listSubagents(
         continue;
       }
       const text = await readFile(full, "utf8");
-      const summary = summarize(m[1], st.mtimeMs, parseLines(text));
+      const summary = summarize(m[1], st.mtimeMs, parseJsonLines(text));
       summaryCache.set(full, { mtimeMs: st.mtimeMs, summary });
       out.push(summary);
     } catch {
@@ -168,5 +161,5 @@ export async function decodeSubagent(
   } catch {
     return [];
   }
-  return decodeTranscript(parseLines(text), `${sessionId}:${agentId}`);
+  return decodeTranscript(parseJsonLines(text), `${sessionId}:${agentId}`);
 }

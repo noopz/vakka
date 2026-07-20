@@ -22,6 +22,7 @@ import {
 } from "../signals/index.js";
 import { fetchProjectSessions } from "../services/api.js";
 import type { ProjectSession } from "../services/api.js";
+import { samePath } from "../../shared/paths.js";
 
 export function CliRoute({ sdkId }: { sdkId: string }) {
   if (currentSessionId.value !== sdkId) {
@@ -64,15 +65,19 @@ export function CliRoute({ sdkId }: { sdkId: string }) {
       //    cwd is a registered project) or its raw cwd (subdirectory / ad-hoc).
       //    Fall back to every known project path so a just-idled session whose
       //    process already exited still resolves.
+      // Dedupe case-insensitively (shared/paths samePath): macOS paths like
+      // /Users/x/Git/foo vs /Users/x/git/foo are the same dir, and fetching
+      // both wastes a request / can double-cache the same bucket.
       const cwds: string[] = [];
+      const addCwd = (c: string | null | undefined) => {
+        if (c && !cwds.some((x) => samePath(x, c))) cwds.push(c);
+      };
       const liveRow = liveView.value.find((r) => r.sdk_session_id === sdkId);
       if (liveRow) {
-        if (liveRow.project_path) cwds.push(liveRow.project_path);
-        if (liveRow.cwd && !cwds.includes(liveRow.cwd)) cwds.push(liveRow.cwd);
+        addCwd(liveRow.project_path);
+        addCwd(liveRow.cwd);
       }
-      for (const p of projects.value) {
-        if (!cwds.includes(p.path)) cwds.push(p.path);
-      }
+      for (const p of projects.value) addCwd(p.path);
 
       for (const cwd of cwds) {
         try {

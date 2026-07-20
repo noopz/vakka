@@ -21,6 +21,7 @@ import {
 import type { ProjectSession } from "../services/api.js";
 import type { ProjectInfo } from "../signals/index.js";
 import { useNav } from "./nav.js";
+import { samePath, cwdUnderProject } from "../../shared/paths.js";
 
 // A session's status can transition through many values; "live" means the
 // agent is actively producing or awaiting input. Anything else (done, error,
@@ -149,13 +150,11 @@ export function ChatRoute({ slug, sdkId }: { slug: string; sdkId: string }) {
       if (!candidate) {
         const cwds: string[] = [proj.path];
         // Case-insensitive (macOS Git vs git) + subdirectory match: a live CLI
-        // process under repo/sub belongs to repo. Mirrors cwdUnderProject.
-        const pp = proj.path.replace(/\/+$/, "").toLowerCase();
+        // process under repo/sub belongs to repo (shared/paths cwdUnderProject).
         for (const r of liveView.value) {
           if (r.transport !== "cli") continue;
-          const rc = r.cwd.replace(/\/+$/, "").toLowerCase();
-          if (rc === pp || rc.startsWith(pp + "/")) {
-            if (!cwds.includes(r.cwd)) cwds.push(r.cwd);
+          if (cwdUnderProject(r.cwd, proj.path)) {
+            if (!cwds.some((c) => samePath(c, r.cwd))) cwds.push(r.cwd);
           }
         }
         for (const cwd of cwds) {

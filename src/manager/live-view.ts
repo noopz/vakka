@@ -19,6 +19,7 @@ import type { LiveProcess } from "./live-processes.js";
 import type { LiveSessionView, LiveStatusVerb, SessionRow, SessionStatus } from "../shared/types.js";
 import { getActiveSessions } from "../db/queries.js";
 import { listExternalCandidates, type ListOptions } from "./external-transcripts.js";
+import { cwdUnderProject } from "../shared/paths.js";
 import { projectKeyForCwd } from "./project-key.js";
 
 export interface ProjectLite {
@@ -106,14 +107,12 @@ function findProjectForCwd(
   cwd: string,
   projects: ProjectLite[],
 ): { path: string; slug: string } | null {
-  // Case-insensitive: macOS/Windows filesystems are case-insensitive, so a
-  // transcript cwd of `/Users/x/git/foo` must still match a project registered
-  // as `/Users/x/Git/foo`. A case-sensitive compare drops those sessions.
-  const c = cwd.replace(/\/+$/, "").toLowerCase();
+  // Shared case-insensitive + subdirectory match (see shared/paths.ts).
+  // Longest matching project wins so nested registrations attribute to the
+  // most specific project.
   let best: ProjectLite | null = null;
   for (const p of projects) {
-    const pp = p.path.replace(/\/+$/, "").toLowerCase();
-    if (c === pp || c.startsWith(pp + "/")) {
+    if (cwdUnderProject(cwd, p.path)) {
       if (!best || p.path.length > best.path.length) best = p;
     }
   }

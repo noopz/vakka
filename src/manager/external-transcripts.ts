@@ -15,6 +15,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { projectKeyForCwd } from "./project-key.js";
 import { listLiveProcesses, type LiveProcess } from "./live-processes.js";
+import { parseJsonLines } from "../shared/jsonl.js";
+import { UUID_RE } from "../shared/uuid.js";
 
 export interface PendingToolUse {
   /** Tool name as written in the assistant block (Bash, Edit, …). */
@@ -66,7 +68,6 @@ const TAIL_MAX_BYTES = 4 * 1024 * 1024;
 const LIVE_MTIME_FALLBACK_MS = 10 * 60_000;
 const DEFAULT_LIMIT = 10;
 const DEFAULT_MAX_AGE_DAYS = 30;
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export interface ListOptions {
   limit?: number;
@@ -78,26 +79,10 @@ export interface ListOptions {
   liveProcesses?: LiveProcess[];
 }
 
-const normPath = (p: string) => p.replace(/\/+$/, "").toLowerCase();
-
-// Compare two absolute paths for "same directory". macOS/Windows filesystems
-// are case-INSENSITIVE, so a transcript's recorded cwd of `/Users/x/Git/foo`
-// and a project path of `/Users/x/git/foo` are the same directory — a
-// case-sensitive `!==` would wrongly skip those (real) sessions. Also tolerate
-// a trailing slash. (Linux is case-sensitive, but matching case-insensitively
-// is harmless there for these app paths and avoids the macOS false-skip.)
-export function samePath(a: string, b: string): boolean {
-  return normPath(a) === normPath(b);
-}
-
-// Does `cwd` belong to `projectPath` — i.e. is it the project dir OR a
-// subdirectory of it? A CLI session that `cd`s into `repo/sub` records its cwd
-// as `repo/sub`; that session still belongs to `repo`. Case-insensitive.
-export function cwdUnderProject(cwd: string, projectPath: string): boolean {
-  const c = normPath(cwd);
-  const p = normPath(projectPath);
-  return c === p || c.startsWith(p + "/");
-}
+// Canonical implementations live in shared/paths (also used by live-view and
+// the frontend routes); re-exported here so existing imports keep working.
+export { samePath, cwdUnderProject } from "../shared/paths.js";
+import { cwdUnderProject as _cwdUnderProject } from "../shared/paths.js";
 
 export async function listExternalCandidates(
   projectPath: string,
@@ -152,7 +137,7 @@ export async function listExternalCandidates(
     if (!UUID_RE.test(stem)) continue; // not an SDK session file
     const preview = await getOrLoadPreview(s.full, s.mtimeMs);
     if (!preview) continue;
-    if (preview.cwd && !cwdUnderProject(preview.cwd, projectPath)) {
+    if (preview.cwd && !_cwdUnderProject(preview.cwd, projectPath)) {
       console.warn(
         `[external-transcripts] skip ${s.full}: cwd ${preview.cwd} not under ${projectPath}`,
       );
@@ -260,19 +245,6 @@ async function readPreview(filePath: string): Promise<CacheEntry["preview"]> {
   }
 }
 
-function parseJsonLines(text: string): ParsedRecord[] {
-  const out: ParsedRecord[] = [];
-  for (const line of text.split("\n")) {
-    if (!line) continue;
-    try {
-      out.push(JSON.parse(line));
-    } catch {
-      // skip malformed line
-    }
-  }
-  return out;
-}
-
 function hasUserAssistantPair(lines: ParsedRecord[]): boolean {
   let sawUser = false;
   for (const r of lines) {
@@ -311,8 +283,10 @@ function extractUserText(rec: ParsedRecord | undefined): string | null {
 // CC wraps slash commands like `/clear` as
 //   <command-name>/clear</command-name> <command-message>clear</command-message> <command-args></command-args>
 // Collapse that to just the command name. Other XML-ish wrappers
-// (system-reminder, etc.) get stripped to their text content.
-function cleanUserText(raw: string): string | null {
+// (system-reminder, etc.) get stripped to their text content. Exported so
+// other preview producers (subagent-reader task prompts) apply the SAME
+// cleaning instead of drifting.
+export function cleanUserText(raw: string): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
   if (/^<local-command-caveat>/i.test(trimmed)) return null;
