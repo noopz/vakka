@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { closeSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, statSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { MqttClient } from "mqtt";
@@ -196,11 +196,18 @@ export interface SpawnPtyDeps {
 export async function awaitPtySdkSessionId(
   pid: number,
   exited: Promise<unknown>,
-  opts: { sessionsDir?: string; timeoutMs?: number; pollMs?: number } = {},
+  opts: { sessionsDir?: string; timeoutMs?: number; pollMs?: number; minMtimeMs?: number } = {},
 ): Promise<string | null> {
   const sessionsDir = opts.sessionsDir ?? join(homedir(), ".claude", "sessions");
   const timeoutMs = opts.timeoutMs ?? 20_000;
   const pollMs = opts.pollMs ?? 250;
+  // Reject a manifest older than the spawn: on OS PID wraparound onto a pid that
+  // previously ran claude, a stale ~/.claude/sessions/<pid>.json passes the
+  // embedded-pid check (same pid) and we'd record the PREVIOUS conversation's
+  // sessionId — later resume then resumes the wrong conversation. Require the
+  // manifest to have been (re)written at/after spawn; the real CLI overwrites it
+  // shortly after start, so this only skips the stale one during that window.
+  const minMtimeMs = opts.minMtimeMs ?? 0;
   const manifestPath = join(sessionsDir, `${pid}.json`);
   const deadline = Date.now() + timeoutMs;
   let exitedFlag = false;
@@ -216,12 +223,14 @@ export async function awaitPtySdkSessionId(
   while (Date.now() < deadline) {
     if (exitedFlag) return null;
     try {
-      const data = JSON.parse(readFileSync(manifestPath, "utf-8")) as Record<string, unknown>;
-      if (data.pid === pid && typeof data.sessionId === "string" && data.sessionId) {
-        return data.sessionId;
+      if (statSync(manifestPath).mtimeMs >= minMtimeMs) {
+        const data = JSON.parse(readFileSync(manifestPath, "utf-8")) as Record<string, unknown>;
+        if (data.pid === pid && typeof data.sessionId === "string" && data.sessionId) {
+          return data.sessionId;
+        }
       }
     } catch {
-      // manifest not written yet — keep polling
+      // manifest not written yet (or not yet fresh) — keep polling
     }
     await new Promise((r) => setTimeout(r, pollMs));
   }
@@ -324,7 +333,7 @@ export function handleSpawnPtyClaude(
   // Resolve the CLI's SDK session id from its ~/.claude/sessions manifest
   // (fire-and-forget; the preload never emits an init envelope to carry it).
   // Without this, resume + the background-tasks panel are dead for pty rows.
-  void awaitPtySdkSessionId(handle.pid, handle.exited).then((sdkId) => {
+  void awaitPtySdkSessionId(handle.pid, handle.exited, { minMtimeMs: startTimeMs }).then((sdkId) => {
     if (!sdkId) return;
     try {
       updateSessionSdkId(deps.db, sessionId, sdkId);

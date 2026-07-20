@@ -41,6 +41,36 @@ describe("awaitPtySdkSessionId", () => {
     expect(id).toBe("cccc1111-cccc-4ccc-8ccc-cccccccccccc");
   });
 
+  test("rejects a same-pid manifest older than the spawn (mtime guard, PID wraparound)", async () => {
+    writeFileSync(
+      join(dir, "3131.json"),
+      JSON.stringify({ pid: 3131, cwd: "/x", sessionId: "dddd1111-dddd-4ddd-8ddd-dddddddddddd" }),
+    );
+    // minMtimeMs in the future → the just-written manifest is "stale" relative to
+    // the spawn, so it must be skipped (this is the reused-PID stale-manifest case).
+    const id = await awaitPtySdkSessionId(3131, never, {
+      sessionsDir: dir,
+      timeoutMs: 200,
+      pollMs: 20,
+      minMtimeMs: Date.now() + 60_000,
+    });
+    expect(id).toBeNull();
+  });
+
+  test("accepts a manifest written at/after the spawn time (mtime guard)", async () => {
+    writeFileSync(
+      join(dir, "3232.json"),
+      JSON.stringify({ pid: 3232, cwd: "/x", sessionId: "eeee1111-eeee-4eee-8eee-eeeeeeeeeeee" }),
+    );
+    const id = await awaitPtySdkSessionId(3232, never, {
+      sessionsDir: dir,
+      timeoutMs: 2000,
+      pollMs: 20,
+      minMtimeMs: Date.now() - 60_000,
+    });
+    expect(id).toBe("eeee1111-eeee-4eee-8eee-eeeeeeeeeeee");
+  });
+
   test("returns null when the process exits before a manifest shows up", async () => {
     const exited = Promise.resolve(1);
     const id = await awaitPtySdkSessionId(7777, exited, { sessionsDir: dir, timeoutMs: 2000, pollMs: 20 });
