@@ -122,6 +122,12 @@ describe("discoverTasksDir / listBashTasks", () => {
     expect(readBashOutput(dir, "bnope")).toBeNull();
   });
 
+  test("refuses to follow an a* symlink (would leak agent jsonl as bash output)", () => {
+    const dir = discoverTasksDir(SESSION, KEY, { projectsRoot: root, tmpRoot })!;
+    // a1.output is a symlink into the subagents dir — must not be read as bash.
+    expect(readBashOutput(dir, "a1")).toBeNull();
+  });
+
   test("no tmp root → null, no throw", () => {
     expect(discoverTasksDir(SESSION, KEY, { projectsRoot: root, tmpRoot: "/no/such" })).toBeNull();
   });

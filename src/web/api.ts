@@ -670,6 +670,12 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
         res.status(400).json({ error: "projectPath query param is required" });
         return;
       }
+      // Guard the session id like the sibling routes: Express decodes %2F, so an
+      // unvalidated id would let `..%2Fother` traverse into another session's dir.
+      if (!isUuid(sdkId)) {
+        res.status(400).json({ error: "invalid session id" });
+        return;
+      }
       if (!/^[0-9a-f]+$/.test(agentId)) {
         res.status(400).json({ error: "invalid agent id" });
         return;
@@ -693,7 +699,13 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
         res.status(400).json({ error: "projectPath query param is required" });
         return;
       }
-      if (!/^[0-9a-z]+$/.test(taskId)) {
+      if (!isUuid(sdkId)) {
+        res.status(400).json({ error: "invalid session id" });
+        return;
+      }
+      // Only bash task ids (b*): an a* id is a subagent symlink, and reading it
+      // would follow the link and serve the agent jsonl as "bash output".
+      if (!/^b[0-9a-z]+$/.test(taskId)) {
         res.status(400).json({ error: "invalid task id" });
         return;
       }

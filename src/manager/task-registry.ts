@@ -183,8 +183,11 @@ export function listBashTasks(tasksDir: string): BashTask[] {
 /** Read a bash task's stdout (tail-capped). Returns null if absent. */
 export function readBashOutput(tasksDir: string, taskId: string, maxBytes = 256 * 1024): string | null {
   const full = join(tasksDir, `${taskId}.output`);
-  if (!existsSync(full)) return null;
   try {
+    // Defense in depth: bash outputs are regular files. An a* subagent entry is a
+    // symlink into the session's subagents jsonl — refuse to follow it and leak
+    // agent transcript as "bash output" (the route already restricts to b* ids).
+    if (lstatSync(full).isSymbolicLink()) return null;
     const buf = readFileSync(full);
     return buf.subarray(Math.max(0, buf.length - maxBytes)).toString("utf8");
   } catch {
