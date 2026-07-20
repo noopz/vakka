@@ -490,6 +490,28 @@ export function getPromptCardByToolUseId(
   return { kind: row.kind, payload };
 }
 
+/**
+ * Look up an existing tool_result row by its tool_use_id correlation. Used by
+ * mqtt-handler to dedupe duplicate inserts: on `claude --resume` the pty preload
+ * restarts with an empty in-process seen-set and the first request body carries
+ * the full prior transcript, so every historical tool_result would otherwise be
+ * re-mirrored and re-inserted. Returns the row id or null.
+ */
+export function getToolResultIdByToolUseId(
+  db: Database,
+  sessionId: string,
+  toolUseId: string,
+): number | null {
+  const row = db
+    .query(
+      `SELECT id FROM chat_messages
+       WHERE session_id = ?1 AND tool_use_id = ?2 AND kind = 'tool_result'
+       ORDER BY id DESC LIMIT 1`,
+    )
+    .get(sessionId, toolUseId) as { id: number } | null;
+  return row?.id ?? null;
+}
+
 export function getToolUseByCorrelationId(
   db: Database,
   toolUseId: string,

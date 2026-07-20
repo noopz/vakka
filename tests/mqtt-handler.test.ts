@@ -145,6 +145,32 @@ describe("handleEnvelope: tool_result with denormalized name/summary", () => {
       expect(result.toolSummary).toBe("/x.ts (replace_all)");
     }
   });
+
+  test("resume replay: a tool_result with an already-persisted tool_use_id is not duplicated", () => {
+    handleEnvelope(db, null, {}, SID, "output", {
+      type: "assistant",
+      message: {
+        id: "m1",
+        content: [{ type: "tool_use", id: "tu-dup", name: "Bash", input: { command: "ls" } }],
+      },
+    });
+    const resultEnvelope = {
+      type: "user",
+      message: {
+        content: [{ type: "tool_result", tool_use_id: "tu-dup", content: "a\nb\nc" }],
+      },
+    };
+    // First delivery persists one row; a resume replay (preload restarts with an
+    // empty seen-set and the first request body carries full history) re-delivers
+    // the same tool_result — it must NOT create a second row.
+    handleEnvelope(db, null, {}, SID, "output", resultEnvelope);
+    handleEnvelope(db, null, {}, SID, "output", resultEnvelope);
+
+    const results = normalized().filter(
+      (m) => m.kind === "tool_result" && m.toolUseId === "tu-dup",
+    );
+    expect(results).toHaveLength(1);
+  });
 });
 
 describe("handleEnvelope: parallel tool_use", () => {

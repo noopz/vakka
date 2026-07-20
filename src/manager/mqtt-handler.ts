@@ -12,6 +12,7 @@ import {
   updateChatMessageStatus,
   getToolUseByCorrelationId,
   getPromptCardIdByToolUseId,
+  getToolResultIdByToolUseId,
   getPromptCardByToolUseId,
   getChatMessages,
   getSession,
@@ -379,6 +380,17 @@ export function handleEnvelope(
           : null;
       if (promptToolUseId) {
         const existingId = getPromptCardIdByToolUseId(db, sessionId, promptToolUseId);
+        if (existingId != null) {
+          persisted.push({ ...m, id: String(existingId) });
+          continue;
+        }
+      }
+      // tool_result rows dedupe by tool_use_id too: on `claude --resume` the pty
+      // preload restarts with an empty seen-set and the first request body carries
+      // the full prior transcript, so every historical tool_result gets re-mirrored.
+      // Re-broadcast the existing row's id (frontend upserts) instead of inserting.
+      if (m.kind === "tool_result" && m.toolUseId) {
+        const existingId = getToolResultIdByToolUseId(db, sessionId, m.toolUseId);
         if (existingId != null) {
           persisted.push({ ...m, id: String(existingId) });
           continue;
