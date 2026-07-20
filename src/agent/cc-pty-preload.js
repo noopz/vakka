@@ -228,6 +228,32 @@ const isClaude =
 const INGEST = (process.env.VAKKA_PTY_INGEST_URL || "http://127.0.0.1:4317").replace(/\/+$/, "");
 const PID = process.pid;
 
+// A subagent (Task tool) runs IN-PROCESS through this same tapped globalThis.fetch.
+// Its /v1/messages requests carry `cc_is_subagent=true` in the billing-header
+// system block; the main conversation's requests do not (verified live: main
+// turns lack it, subagent turns have it, the non-streaming guard/classifier call
+// lacks it and produces no SSE anyway). We must NOT mirror subagent streams into
+// the main chat, nor emit a turn-end `result` for them — that would clear the
+// frontend's busy/Stop state mid-parent-turn. Fail SAFE: if the body can't be
+// parsed or the marker is absent, treat it as the main stream so we never drop it.
+export function isSubagentRequest(body) {
+  let obj = body;
+  if (typeof obj === "string") {
+    try {
+      obj = JSON.parse(obj);
+    } catch {
+      return false;
+    }
+  }
+  const sys = obj?.system;
+  const hay = Array.isArray(sys)
+    ? sys.map((b) => (typeof b?.text === "string" ? b.text : "")).join("\n")
+    : typeof sys === "string"
+      ? sys
+      : "";
+  return /cc_is_subagent=true/.test(hay);
+}
+
 if (!DISABLED && isClaude) {
   const origFetch = globalThis.fetch;
   const isMessagesUrl = (u) => typeof u === "string" && u.includes("/v1/messages");
@@ -274,16 +300,22 @@ if (!DISABLED && isClaude) {
     // Tap the OUTGOING request for tool_results the CLI computed locally and is
     // sending back to the model (Bash/Edit output etc.). These never appear in
     // a response stream, so without this the tool_use row spins forever.
+    // Subagent (Task) streams run through this same fetch — don't mirror them
+    // into the main chat, and don't tap their tool_results either.
+    let isSub = false;
     if (match) {
       const reqBody = await readRequestBody(input, init);
       if (reqBody) {
-        for (const env of extractToolResultEnvelopes(reqBody, cardToolIds, seenResultIds)) {
-          post(`/pty-ingest/${PID}/output`, env);
+        isSub = isSubagentRequest(reqBody);
+        if (!isSub) {
+          for (const env of extractToolResultEnvelopes(reqBody, cardToolIds, seenResultIds)) {
+            post(`/pty-ingest/${PID}/output`, env);
+          }
         }
       }
     }
     const res = await origFetch.call(this, input, init);
-    if (match && res.body) {
+    if (match && !isSub && res.body) {
       try {
         const clone = res.clone();
         (async () => {

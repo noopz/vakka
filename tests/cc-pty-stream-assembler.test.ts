@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { SseParser } from "../src/agent/sse-parser.js";
-import { StreamAssembler } from "../src/agent/cc-pty-preload.js";
+import { StreamAssembler, isSubagentRequest } from "../src/agent/cc-pty-preload.js";
 import { normalizeSdkEnvelope } from "../src/manager/message-normalizer.js";
 
 // A realistic raw Anthropic /v1/messages SSE stream for one assistant turn that
@@ -165,5 +165,38 @@ describe("StreamAssembler", () => {
     // Bash input was parsed from the streamed partial_json
     const bash = assistant.message.content.find((b: any) => b.name === "Bash");
     expect(bash.input).toEqual({ command: "ls" });
+  });
+});
+
+describe("isSubagentRequest (A2 stream discrimination)", () => {
+  // These billing-header system blocks are verbatim from a live capture: a real
+  // Task-subagent turn vs the main conversation turn on the same process.
+  const mainSystem = [
+    { type: "text", text: "x-anthropic-billing-header: cc_version=2.1.207.e2e; cc_entrypoint=sdk-cli;" },
+    { type: "text", text: "You are a Claude agent, built on Anthropic's Claude Agent SDK." },
+  ];
+  const subagentSystem = [
+    {
+      type: "text",
+      text: "x-anthropic-billing-header: cc_version=2.1.207.611; cc_entrypoint=sdk-cli; cc_is_subagent=true;",
+    },
+    { type: "text", text: "You are a Claude agent, built on Anthropic's Claude Agent SDK." },
+  ];
+
+  test("subagent request (cc_is_subagent=true) → true", () => {
+    expect(isSubagentRequest(JSON.stringify({ system: subagentSystem }))).toBe(true);
+    // also accepts an already-parsed object
+    expect(isSubagentRequest({ system: subagentSystem })).toBe(true);
+  });
+
+  test("main conversation request → false", () => {
+    expect(isSubagentRequest(JSON.stringify({ system: mainSystem }))).toBe(false);
+  });
+
+  test("fail-safe: unparseable / missing / string system → false (never drop the main stream)", () => {
+    expect(isSubagentRequest("{not json")).toBe(false);
+    expect(isSubagentRequest(JSON.stringify({ messages: [] }))).toBe(false);
+    expect(isSubagentRequest(JSON.stringify({ system: "plain string system prompt" }))).toBe(false);
+    expect(isSubagentRequest(null)).toBe(false);
   });
 });
