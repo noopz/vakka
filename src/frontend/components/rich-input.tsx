@@ -19,10 +19,14 @@ interface RichInputProps {
   permissionLabel?: string;
 }
 
+// Always-available fallbacks. The live list (slashCommands signal) is only
+// populated by the pty /context drive, so sdk-wrapper/RC sessions depend on
+// these — keep /model here (see internal design notes).
 const BUILTIN_SLASH = [
   { command: "/context", description: "Show context usage" },
   { command: "/compact", description: "Compact context window" },
   { command: "/clear", description: "Start fresh session" },
+  { command: "/model", description: "Switch model" },
 ];
 
 export function RichInput({ onSend, onInterrupt, isStreaming, disabled, permissionLabel }: RichInputProps) {

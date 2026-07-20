@@ -23,7 +23,7 @@ import {
   projects,
   slashCommands,
 } from "../signals/index.js";
-import { fetchMessages, fetchContextUsage, sendMessage, setPermissionMode, restartSession, killSession, interruptSession, fetchSessions, restartManager, createSession, fetchTranscript, fetchMessageCount, fetchBackgroundTasks } from "../services/api.js";
+import { fetchMessages, fetchContextUsage, sendMessage, setPermissionMode, restartSession, killSession, interruptSession, fetchSessions, restartManager, createSession, fetchTranscript, fetchMessageCount } from "../services/api.js";
 import { useNav } from "../routes/nav.js";
 import type { ProjectSession } from "../services/api.js";
 import { wsManager } from "../services/websocket-manager.js";
@@ -37,9 +37,10 @@ import { RichInput } from "../components/rich-input.js";
 import { ToolResultBlock } from "../components/tool-result-block.js";
 import { BackgroundTasksPanel } from "../components/background-tasks-panel.js";
 import { QueuedMessages } from "../components/queued-messages.js";
+import { buildToolInputMap } from "../utils/tool-pairing.js";
+import { useBackgroundTasks } from "../hooks/use-background-tasks.js";
 import type { Message } from "../types.js";
 import type { NormalizedMessage } from "../../shared/message-types.js";
-import type { BackgroundTask, QueuedMessage } from "../../shared/background-task-types.js";
 import { formatRelative } from "../utils/time.js";
 import { isDemoMode, redactSlug, redactId } from "../utils/demo-mode.js";
 
@@ -174,13 +175,16 @@ function PreviewView({ preview }: PreviewViewProps) {
   const oldestIndex = useSignal<number | null>(null);
   const endIndex = useSignal<number>(0);
   const total = useSignal<number>(0);
-  const bgTasks = useSignal<BackgroundTask[]>([]);
-  const turnInFlight = useSignal(false);
-  const queuedMsgs = useSignal<QueuedMessage[]>([]);
   const c = preview.candidate;
   const isLive = c.live;
   const isExternal = c.origin === "external";
   const PAGE_SIZE = 200;
+  // Background-task tree + queued-input poll (shared with ChatView).
+  const { bgTasks, turnInFlight, queuedMsgs } = useBackgroundTasks(
+    c.sdk_session_id,
+    preview.project_path,
+    { live: isLive },
+  );
 
   // Initial load + live-tail polling. We pull only the tail page, so a
   // 10k-record transcript doesn't blow memory just to peek at the latest
@@ -262,35 +266,15 @@ function PreviewView({ preview }: PreviewViewProps) {
         .catch(() => {});
     };
 
-    // Background-task tree poll. Subagents + background bash write their own
-    // artifacts incrementally during a long turn (while the parent transcript
-    // sits frozen), so this is the live window into multi-agent work. Same
-    // visibility gate as pollTail; slower cadence (the list changes less often).
-    const pollTasks = () => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      fetchBackgroundTasks(c.sdk_session_id, preview.project_path)
-        .then((res) => {
-          if (cancelled) return;
-          bgTasks.value = res.tasks;
-          turnInFlight.value = res.turnInFlight;
-          queuedMsgs.value = res.queued ?? [];
-        })
-        .catch(() => {});
-    };
-
     initialLoad();
-    pollTasks();
 
-    let tasksTimer: ReturnType<typeof setInterval> | null = null;
     if (isLive) {
       timer = setInterval(pollTail, 2000);
-      tasksTimer = setInterval(pollTasks, 4000);
     }
 
     return () => {
       cancelled = true;
       if (timer) clearInterval(timer);
-      if (tasksTimer) clearInterval(tasksTimer);
     };
   }, [c.sdk_session_id, isLive]);
 
@@ -397,6 +381,10 @@ function PreviewView({ preview }: PreviewViewProps) {
     preview.project_path;
   const projectName = _demoPv ? redactSlug(_rawProjectName) : _rawProjectName;
 
+  // O(n) once per render — tool_result rows pair against this instead of a
+  // per-row linear .find (O(n²) on every 2s poll tick).
+  const previewToolInputs = buildToolInputMap(previewItems.value);
+
   return (
     <div class="main-panel preview-panel">
       <div class="chat-header preview-header">
@@ -493,19 +481,14 @@ function PreviewView({ preview }: PreviewViewProps) {
                 }
                 // Pair with the originating tool_use so the expanded body can
                 // render the Edit/Write diff + Bash command — same as live
-                // ChatView. Without this, the snoop view drops all tool inputs
-                // and an expanded edit shows nothing.
-                const pairedUse = previewItems.value.find(
-                  (m) => m.kind === "tool_use" && m.toolUseId === msg.toolUseId,
-                );
-                const toolInput =
-                  pairedUse && pairedUse.kind === "tool_use" ? pairedUse.toolInput : null;
+                // ChatView. O(1) via the per-render map (a .find here was
+                // O(n²) across the whole list every 2s poll tick).
                 return (
                   <ToolResultBlock
                     key={msg.id}
                     toolName={msg.toolName}
                     toolSummary={msg.toolSummary}
-                    toolInput={toolInput}
+                    toolInput={previewToolInputs.get(msg.toolUseId) ?? null}
                     output={msg.output}
                     isError={msg.isError}
                   />
@@ -636,9 +619,6 @@ export function ChatView() {
   // the next segment streams. Defer the busy clear behind a grace timer that any
   // fresh stream activity cancels; only a genuine end leaves it to fire.
   const busyClearTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const bgTasks = useSignal<BackgroundTask[]>([]);
-  const turnInFlight = useSignal(false);
-  const queuedMsgs = useSignal<QueuedMessage[]>([]);
 
   // Latest pending tool_use (a tool_use row whose toolUseId has no matching
   // tool_result yet) drives the "running X" thinking-indicator label. Pure
@@ -813,9 +793,20 @@ export function ChatView() {
         // normally drive agentBusy. Derive busy from session status so the
         // thinking-indicator surfaces during RC turns.
         if (newStatus === "running") {
+          // Cancel any pending end-of-turn busy clear — a stale timer armed by
+          // the previous turn's `result` would otherwise fire mid-turn and kill
+          // the indicator (RC emits no stream_event to re-arm it).
+          if (busyClearTimer.current) {
+            clearTimeout(busyClearTimer.current);
+            busyClearTimer.current = null;
+          }
           if (!agentBusy.value) busySinceMs.value = Date.now();
           agentBusy.value = true;
         } else if (newStatus === "idle" || newStatus === "completed" || newStatus === "failed") {
+          if (busyClearTimer.current) {
+            clearTimeout(busyClearTimer.current);
+            busyClearTimer.current = null;
+          }
           agentBusy.value = false;
           busySinceMs.value = null;
         }
@@ -847,38 +838,13 @@ export function ChatView() {
     };
   }, [sessionId]);
 
-  // Background-task tree poll. A vakka-owned session's Task subagents +
-  // background bash write their own artifacts (under <sdkId>/subagents/ and the
-  // tmp tasks registry) — same source the snoop view reads. Keyed on the SDK
-  // session id (the jsonl uuid, distinct from the Vakka DB `id` in `sessionId`)
-  // so it (re)runs once the wrapper reports the sdk id post-spawn. Visibility-
-  // gated; cleared between sessions.
+  // Background-task tree + queued-input poll (shared with PreviewView). Keyed
+  // on the SDK session id (the jsonl uuid, distinct from the Vakka DB `id` in
+  // `sessionId`) so it (re)runs once the sdk id is resolved post-spawn — for
+  // pty-spawned sessions that comes from the ~/.claude/sessions manifest.
   const sdkId = session?.sdk_session_id ?? null;
   const sessionProjectPath = session?.project_path ?? null;
-  useEffect(() => {
-    bgTasks.value = [];
-    turnInFlight.value = false;
-    queuedMsgs.value = [];
-    if (!sdkId || !sessionProjectPath) return;
-    let cancelled = false;
-    const poll = () => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      fetchBackgroundTasks(sdkId, sessionProjectPath)
-        .then((res) => {
-          if (cancelled) return;
-          bgTasks.value = res.tasks;
-          turnInFlight.value = res.turnInFlight;
-          queuedMsgs.value = res.queued ?? [];
-        })
-        .catch(() => {});
-    };
-    poll();
-    const timer = setInterval(poll, 4000);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [sdkId, sessionProjectPath]);
+  const { bgTasks, turnInFlight, queuedMsgs } = useBackgroundTasks(sdkId, sessionProjectPath);
 
   // Load older messages on scroll-to-top
   async function loadOlderMessages() {
@@ -1140,6 +1106,12 @@ export function ChatView() {
     // would have a uuid id that doesn't match the broadcast's DB id, so the
     // upsert reducer can't dedupe and the user sees two bubbles.
 
+    // A stale end-of-turn clear timer from the previous turn must not fire
+    // into this new turn.
+    if (busyClearTimer.current) {
+      clearTimeout(busyClearTimer.current);
+      busyClearTimer.current = null;
+    }
     agentBusy.value = true;
     busySinceMs.value = Date.now();
     // Backend may auto-resume a dead session in place (same id, new wrapper)
@@ -1196,7 +1168,10 @@ export function ChatView() {
     ask_always: "ask always",
   };
 
-  // Render messages
+  // Render messages. The tool-input map is rebuilt once per render (O(n)) —
+  // tool_result rows look up their originating tool_use's input in O(1)
+  // instead of a per-row linear .find (O(n²) on long transcripts).
+  const chatToolInputs = buildToolInputMap(messages.value);
   const renderMessage = (msg: Message) => {
     switch (msg.kind) {
       case "user":
@@ -1216,17 +1191,12 @@ export function ChatView() {
         if (msg.toolName === "AskUserQuestion" || msg.toolName === "ExitPlanMode") {
           return null;
         }
-        const pairedUse = messages.value.find(
-          (m) => m.kind === "tool_use" && m.toolUseId === msg.toolUseId,
-        );
-        const toolInput =
-          pairedUse && pairedUse.kind === "tool_use" ? pairedUse.toolInput : null;
         return (
           <ToolResultBlock
             key={msg.id}
             toolName={msg.toolName}
             toolSummary={msg.toolSummary}
-            toolInput={toolInput}
+            toolInput={chatToolInputs.get(msg.toolUseId) ?? null}
             output={msg.output}
             isError={msg.isError}
           />

@@ -10,6 +10,7 @@ import { Clickable } from "./clickable.js";
 import { MessageBlock } from "./message-block.js";
 import { ToolResultBlock } from "./tool-result-block.js";
 import { fetchSubagentTranscript, fetchBashTaskOutput } from "../services/api.js";
+import { buildToolInputMap } from "../utils/tool-pairing.js";
 import type { BackgroundTask } from "../../shared/background-task-types.js";
 import type { NormalizedMessage } from "../../shared/message-types.js";
 
@@ -79,23 +80,29 @@ function TaskRow({
           {loading.value && <div class="bgtask-loading">Loading…</div>}
           {task.summary && <div class="bgtask-summary">{task.summary}</div>}
           {task.kind === "subagent" &&
-            rows.value?.map((m) => {
-              if (m.kind === "user") return <MessageBlock key={m.id} kind="user" content={m.text} />;
-              if (m.kind === "assistant") return <MessageBlock key={m.id} kind="assistant" content={m.text} />;
-              if (m.kind === "tool_result") {
-                if (m.toolName === "AskUserQuestion" || m.toolName === "ExitPlanMode") return null;
-                return (
-                  <ToolResultBlock
-                    key={m.id}
-                    toolName={m.toolName}
-                    toolSummary={m.toolSummary}
-                    output={m.output}
-                    isError={m.isError}
-                  />
-                );
-              }
-              return null;
-            })}
+            (() => {
+              // Same tool_use→toolInput pairing the main transcript views do,
+              // so expanding an Edit/Bash here shows the diff/command body.
+              const toolInputs = buildToolInputMap(rows.value);
+              return rows.value?.map((m) => {
+                if (m.kind === "user") return <MessageBlock key={m.id} kind="user" content={m.text} />;
+                if (m.kind === "assistant") return <MessageBlock key={m.id} kind="assistant" content={m.text} />;
+                if (m.kind === "tool_result") {
+                  if (m.toolName === "AskUserQuestion" || m.toolName === "ExitPlanMode") return null;
+                  return (
+                    <ToolResultBlock
+                      key={m.id}
+                      toolName={m.toolName}
+                      toolSummary={m.toolSummary}
+                      toolInput={toolInputs.get(m.toolUseId) ?? null}
+                      output={m.output}
+                      isError={m.isError}
+                    />
+                  );
+                }
+                return null;
+              });
+            })()}
           {task.kind === "bash" && bashOut.value !== null && (
             <pre class="bgtask-bash-output">{bashOut.value || "(no output)"}</pre>
           )}
