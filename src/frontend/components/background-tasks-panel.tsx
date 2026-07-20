@@ -6,6 +6,7 @@
 // <task-notification> records; expanding a row lazily fetches the subagent's
 // full transcript or the bash task's stdout.
 import { useSignal } from "@preact/signals";
+import { useEffect } from "preact/hooks";
 import { Clickable } from "./clickable.js";
 import { MessageBlock } from "./message-block.js";
 import { ToolResultBlock } from "./tool-result-block.js";
@@ -42,29 +43,50 @@ function TaskRow({
   const rows = useSignal<NormalizedMessage[] | null>(null);
   const bashOut = useSignal<string | null>(null);
 
-  const toggle = async () => {
+  const toggle = () => {
     expanded.value = !expanded.value;
-    if (!expanded.value) return;
-    if (task.kind === "subagent" && rows.value === null && task.agentId) {
-      loading.value = true;
-      try {
-        rows.value = await fetchSubagentTranscript(sdkId, task.agentId, projectPath);
-      } catch {
-        rows.value = [];
-      } finally {
-        loading.value = false;
-      }
-    } else if (task.kind === "bash" && bashOut.value === null) {
-      loading.value = true;
-      try {
-        bashOut.value = await fetchBashTaskOutput(sdkId, task.taskId, projectPath);
-      } catch {
-        bashOut.value = "";
-      } finally {
-        loading.value = false;
-      }
-    }
   };
+
+  // Load the drill-in content while expanded. A RUNNING task keeps writing its
+  // artifact, so we poll while open (previously it fetched exactly once per row
+  // lifetime, freezing a running agent's transcript at its first snapshot). The
+  // effect also re-runs when task.status flips to terminal, capturing the final
+  // output. The spinner shows only on first open; background refreshes update in
+  // place. `cancelled` guards against a late resolve after collapse/unmount.
+  useEffect(() => {
+    if (!expanded.value) return;
+    let cancelled = false;
+    const load = async (showSpinner: boolean) => {
+      if (showSpinner) loading.value = true;
+      try {
+        if (task.kind === "subagent" && task.agentId) {
+          const r = await fetchSubagentTranscript(sdkId, task.agentId, projectPath);
+          if (!cancelled) rows.value = r;
+        } else if (task.kind === "bash") {
+          const o = await fetchBashTaskOutput(sdkId, task.taskId, projectPath);
+          if (!cancelled) bashOut.value = o;
+        }
+      } catch {
+        if (!cancelled) {
+          if (rows.value === null) rows.value = [];
+          if (bashOut.value === null) bashOut.value = "";
+        }
+      } finally {
+        if (!cancelled && showSpinner) loading.value = false;
+      }
+    };
+    const first = task.kind === "subagent" ? rows.value === null : bashOut.value === null;
+    void load(first);
+    if (task.status !== "running") return () => {
+      cancelled = true;
+    };
+    const iv = setInterval(() => void load(false), 3000);
+    return () => {
+      cancelled = true;
+      clearInterval(iv);
+    };
+    // rows/bashOut/loading are stable useSignal refs — not deps.
+  }, [expanded.value, task.status, task.kind, task.agentId, task.taskId, sdkId, projectPath]);
 
   return (
     <div class={`bgtask bgtask-${STATUS_DOT[task.status]}`}>
