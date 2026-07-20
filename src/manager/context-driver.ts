@@ -197,23 +197,36 @@ export async function driveContext(sessionId: string, deps: DriveContextDeps): P
       logger.info("context-driver", `[${sessionId.slice(0, 8)}] skip: pty still not idle after ${READY_TIMEOUT_MS}ms`);
       return;
     }
-    // Only mark "driven" once we actually commit to driving (so a request that
-    // timed out waiting for readiness doesn't burn the cooldown).
-    const driveStart = Date.now();
-    lastDrivenAt.set(sessionId, driveStart);
-    logger.info("context-driver", `[${sessionId.slice(0, 8)}] driving /context`);
-
-    // Snapshot the buffer CONTENT (not its length) before driving. The rolling
-    // buffer trims its front past PTY_BUF_CAP, so a saved length would point at
-    // the wrong offset after a trim — silently capturing a partial render on
-    // long sessions. Diffing by content survives trims.
-    const before = st0.buf;
-    let captured = "";
     // Hold the per-session PTY write lock for the entire keystroke→Esc window:
     // a chat paste or card answer landing mid-"/context" typing (or while the
     // panel is rendering, before the Esc) interleaves keystrokes and submits a
-    // corrupted prompt to the model.
+    // corrupted prompt to the model. The idle re-check, cooldown mark, and buffer
+    // snapshot all live INSIDE the lock: the readiness wait above is lock-free
+    // (so it can't block chat for up to READY_TIMEOUT_MS), which means another
+    // writer can land between that wait and lock acquisition — re-verify idle and
+    // snapshot fresh here so the capture can't include another writer's bytes.
+    let captured = "";
+    let drove = false;
     await withPtyLock(sessionId, async () => {
+      const st1 = deps.getPtyState(sessionId);
+      if (!st1 || Date.now() - st1.lastDataAt <= IDLE_MS) {
+        logger.info(
+          "context-driver",
+          `[${sessionId.slice(0, 8)}] skip: pty not idle at lock acquire (concurrent write)`,
+        );
+        return;
+      }
+      // Commit to driving: mark the cooldown (only now, so a request that timed
+      // out waiting for readiness doesn't burn it) and snapshot the buffer
+      // CONTENT (not length — the rolling buffer trims its front past
+      // PTY_BUF_CAP, so a saved length would point at the wrong offset after a
+      // trim; diffing by content survives trims).
+      const driveStart = Date.now();
+      lastDrivenAt.set(sessionId, driveStart);
+      const before = st1.buf;
+      drove = true;
+      logger.info("context-driver", `[${sessionId.slice(0, 8)}] driving /context`);
+
       // Type the command CHARACTER-BY-CHARACTER, then send Enter SEPARATELY.
       // A single glued write of "/context\r" is NOT recognized as a slash command
       // by claude's Ink input — it gets submitted as a chat prompt instead (the
@@ -263,6 +276,14 @@ export async function driveContext(sessionId: string, deps: DriveContextDeps): P
       // Dismiss the render so the session stays usable (Esc).
       deps.writeInput("\x1b");
     });
+
+    if (!drove) {
+      // Skipped under the lock (a concurrent write made the pty busy) — serve the
+      // last good cache so the caller still gets an answer, and don't overwrite it
+      // with an empty/fallback result.
+      serveCached(sessionId, deps);
+      return;
+    }
 
     const { context, commands, usedFallback } = contextPublishDecision(
       captured,

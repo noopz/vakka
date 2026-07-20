@@ -83,4 +83,30 @@ describe("driveContext anti-spam (cooldown serves cache, never re-drives the PTY
 
     clearContextDriveState(sid);
   });
+
+  test("idle at readiness but busy at lock acquire → does NOT type /context (A4)", async () => {
+    const sid = "a4-race-session";
+    clearContextDriveState(sid);
+    const writes: string[] = [];
+    const published: Array<{ topic: string; payload: string }> = [];
+    // getPtyState returns idle for the lock-free readiness wait, then busy once
+    // the lock is held — simulating a chat/card write landing in between. The
+    // drive must abort under the lock rather than inject /context mid-turn.
+    let calls = 0;
+    const deps = {
+      writeInput: (s: string) => writes.push(s),
+      getPtyState: (_id: string) => {
+        calls += 1;
+        return calls <= 2
+          ? { buf: "", lastDataAt: Date.now() - 5000 } // idle during readiness
+          : { buf: "", lastDataAt: Date.now() }; // busy once the lock is held
+      },
+      getLastUsage: (_id: string) => undefined,
+      publish: (topic: string, payload: string) => published.push({ topic, payload }),
+      topicFor: (id: string) => ({ context: `s/${id}/context`, commands: `s/${id}/commands` }),
+    };
+    await driveContext(sid, deps);
+    expect(writes).toEqual([]); // never typed /context or Enter or Esc
+    clearContextDriveState(sid);
+  });
 });
