@@ -7,6 +7,7 @@ import {
   upsertProject,
 } from "../src/db/queries.js";
 import { handleEnvelope } from "../src/manager/mqtt-handler.js";
+import { ptyRegistry } from "../src/manager/pty-spawn.js";
 import { rowToNormalizedMessage } from "../src/manager/chat-message-projection.js";
 
 let db: Database;
@@ -25,6 +26,49 @@ function rows() {
 function normalized() {
   return rows().map(rowToNormalizedMessage);
 }
+
+describe("handleEnvelope: pty interrupt", () => {
+  test("writes Esc and publishes a synthetic result so busy can't stick", async () => {
+    const PID_SID = "pty-interrupt";
+    createSession(db, {
+      id: PID_SID,
+      project_path: "/tmp/p",
+      model: "opus",
+      control_mode: "pty-spawned",
+    });
+    const writes: string[] = [];
+    ptyRegistry.set(PID_SID, {
+      pid: 1,
+      exited: Promise.resolve(0),
+      writeInput: (s: string) => writes.push(s),
+      resize: () => {},
+    });
+    const published: Array<{ topic: string; payload: string }> = [];
+    const fakeMqtt = {
+      publish: (topic: string, payload: string) => published.push({ topic, payload }),
+    } as unknown as Parameters<typeof handleEnvelope>[1];
+
+    handleEnvelope(db, fakeMqtt, {}, PID_SID, "interrupt", {});
+
+    // Synthetic result is published synchronously so the frontend clears busy
+    // even when the interrupt lands during a local tool run (no real result).
+    const result = published.find((p) => {
+      try {
+        return JSON.parse(p.payload)?.type === "result";
+      } catch {
+        return false;
+      }
+    });
+    expect(result).toBeDefined();
+    expect(result!.topic.endsWith("/output")).toBe(true);
+
+    // Esc is delivered under the async lock (microtask).
+    await new Promise((r) => setTimeout(r, 0));
+    expect(writes).toContain("\x1b");
+
+    ptyRegistry.delete(PID_SID);
+  });
+});
 
 describe("handleEnvelope: output assistant + tool_use", () => {
   test("persists assistant text + tool_use rows; broadcast safe", () => {

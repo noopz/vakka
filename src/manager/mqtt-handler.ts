@@ -250,6 +250,17 @@ export function handleEnvelope(
           handle.writeInput("\x1b");
         });
         logger.info("mqtt-handler", `[${sessionId.slice(0, 8)}] pty interrupt → Esc`);
+        // Synthesize a turn-end result. If the interrupt lands while claude is
+        // running a local tool, the tapped stream ended with stop_reason
+        // "tool_use" (no result emitted) and the CLI never issues the follow-up
+        // request — so NO turn-end signal is ever produced and the frontend's
+        // busy/Stop state would stick forever. Publishing a result on the output
+        // topic (the same feed the web bridge forwards to the browser) clears it.
+        // Harmless if a real result also arrives — the frontend just re-clears.
+        mqttClient?.publish(
+          topics(sessionId).output,
+          JSON.stringify({ type: "result", subtype: "interrupted" }),
+        );
       }
     }
     return;
