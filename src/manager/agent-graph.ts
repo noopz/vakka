@@ -8,7 +8,12 @@ import type {
   WorkflowPhase,
 } from "../shared/agent-graph-types.js";
 import type { BashTask, SubagentSummary, TaskNotification } from "../shared/background-task-types.js";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { listSubagents } from "./subagent-reader.js";
+import { discoverTasksDir, listBashTasks } from "./task-registry.js";
 import type { JournalState, WorkflowSnapshot } from "./workflow-reader.js";
+import { readWorkflowJournal, readWorkflowPlan, readWorkflowSnapshot } from "./workflow-reader.js";
 
 export interface RunInput {
   runId: string;
@@ -146,4 +151,41 @@ export function buildAgentGraph(input: GraphInput): AgentGraph {
     .slice(1)
     .sort((a, b) => RANK[a.status] - RANK[b.status] || (a.startedAt ?? 0) - (b.startedAt ?? 0));
   return { sessionId: input.sessionId, nodes: [session, ...rest], runs, updatedAt: 0 };
+}
+
+// Cold-build: read a session's on-disk artifacts and compose the AgentGraph.
+// Every reader degrades gracefully on missing/partial files. Parent-jsonl
+// <task-notification> parsing is deferred to P1b (statuses derive from
+// subagent + live signals here), so `notifications` is intentionally empty.
+export async function readAgentGraph(
+  sessionId: string,
+  projectKey: string,
+  opts: { projectsRoot?: string; liveSessionIds: Set<string> },
+): Promise<AgentGraph> {
+  const root = opts.projectsRoot ?? join(homedir(), ".claude/projects");
+  const subagents = await listSubagents(sessionId, projectKey, { projectsRoot: root });
+  // Discover run ids from the subagents that live under subagents/workflows/<runId>/.
+  const runIds = [...new Set(subagents.map((s) => s.runId).filter((x): x is string => !!x))];
+  const runs: RunInput[] = runIds.map((runId) => ({
+    runId,
+    plan: readWorkflowPlan(sessionId, projectKey, runId, { projectsRoot: root }),
+    journal: readWorkflowJournal(sessionId, projectKey, runId, { projectsRoot: root }),
+    snapshot: readWorkflowSnapshot(sessionId, projectKey, runId, { projectsRoot: root }),
+  }));
+  // bash tasks (best-effort; empty when the /tmp registry is gone)
+  let bashTasks: BashTask[] = [];
+  try {
+    const dir = discoverTasksDir(sessionId, projectKey, { projectsRoot: root });
+    if (dir) bashTasks = listBashTasks(dir);
+  } catch {
+    /* no registry */
+  }
+  return buildAgentGraph({
+    sessionId,
+    subagents,
+    bashTasks,
+    notifications: new Map(),
+    runs,
+    liveSessionIds: opts.liveSessionIds,
+  });
 }
