@@ -154,3 +154,23 @@ describe("listSubagents: workflow-nested agents (recursive)", () => {
     expect(rows.map((r) => r.kind)).toContain("assistant");
   });
 });
+
+describe("SubagentSummary metadata extension", () => {
+  test("reads agentType/parentAgentId/toolUseId from meta.json + startedAt + model", async () => {
+    const sd = join(root, KEY, SESSION, "subagents");
+    writeFileSync(join(sd, "agent-b0000000000000009.jsonl"), jsonl([
+      { type: "user", timestamp: "2026-07-21T10:00:00.000Z", message: { role: "user", content: "task" } },
+      { type: "assistant", message: { role: "assistant", model: "claude-opus-4-8", content: [{ type: "text", text: "done" }] } },
+    ]));
+    writeFileSync(join(sd, "agent-b0000000000000009.meta.json"), JSON.stringify({
+      agentType: "Explore", parentAgentId: "a1111111111111111", toolUseId: "toolu_x",
+    }));
+    const list = await listSubagents(SESSION, KEY, { projectsRoot: root });
+    const s = list.find((x) => x.agentId === "b0000000000000009")!;
+    expect(s.agentType).toBe("Explore");
+    expect(s.parentAgentId).toBe("a1111111111111111");
+    expect(s.toolUseId).toBe("toolu_x");
+    expect(s.model).toBe("claude-opus-4-8");
+    expect(s.startedAt).toBe(Date.parse("2026-07-21T10:00:00.000Z"));
+  });
+});

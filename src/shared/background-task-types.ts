@@ -20,6 +20,13 @@ export interface SubagentSummary {
   toolUseCount: number;
   mtimeMs: number;
   endsWithText: boolean;
+  // agent-graph extension (P1a):
+  agentType: string | null;
+  parentAgentId: string | null;
+  toolUseId: string | null;
+  startedAt: number | null; // first record ts (epoch ms)
+  model: string | null; // last assistant record's message.model
+  runId: string | null; // set when the file lives under subagents/workflows/<runId>/
 }
 
 /** A background-bash task (b* id) — regular .output file holding stdout. */

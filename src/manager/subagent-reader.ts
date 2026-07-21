@@ -8,6 +8,7 @@
 // its LAST pure-text assistant record is the final report. We summarize cheaply
 // for the list and decode the full transcript lazily (reusing decodeTranscript).
 import { readFile, readdir, stat } from "node:fs/promises";
+import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { NormalizedMessage } from "../shared/message-types.js";
@@ -86,14 +87,71 @@ function endsWithText(records: any[]): boolean {
   return false;
 }
 
+// First record with a parseable timestamp = the agent's start (epoch ms).
+function firstTs(records: any[]): number | null {
+  for (const r of records) {
+    const t = r?.timestamp;
+    if (typeof t === "string") {
+      const n = Date.parse(t);
+      if (!Number.isNaN(n)) return n;
+    }
+  }
+  return null;
+}
+
+// Last assistant record carrying a model id — the model the agent ran on.
+function lastModel(records: any[]): string | null {
+  for (let i = records.length - 1; i >= 0; i--) {
+    const m = records[i]?.message?.model;
+    if (typeof m === "string") return m;
+  }
+  return null;
+}
+
+// The agent-*.meta.json sidecar (written by CC alongside the jsonl) carries the
+// spawn metadata the transcript itself doesn't. Absent/unparseable → all null.
+function readMeta(metaPath: string): {
+  agentType: string | null;
+  parentAgentId: string | null;
+  toolUseId: string | null;
+} {
+  try {
+    const m = JSON.parse(readFileSync(metaPath, "utf8"));
+    return {
+      agentType: m?.agentType ?? null,
+      parentAgentId: m?.parentAgentId ?? null,
+      toolUseId: m?.toolUseId ?? null,
+    };
+  } catch {
+    return { agentType: null, parentAgentId: null, toolUseId: null };
+  }
+}
+
+// statSync(path).mtimeMs, or 0 when the file is absent (meta.json is optional).
+function safeStatMs(path: string): number {
+  try {
+    return statSync(path).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
 // A finished subagent's jsonl never changes again, but the live poll re-lists
 // every file every few seconds. Cache summaries by file path + mtime so a busy
 // session that has accumulated dozens of (mostly done) subagents only re-reads
 // the handful that actually changed — the rest are a cheap stat() + cache hit.
-// Mirrors external-transcripts' previewCache.
-const summaryCache = new Map<string, { mtimeMs: number; summary: SubagentSummary }>();
+// A hit is valid only when BOTH the jsonl mtime AND the meta.json mtime match:
+// the sidecar can land/change after the jsonl, so keying on jsonl alone would
+// serve stale metadata. Mirrors external-transcripts' previewCache.
+const summaryCache = new Map<string, { mtimeMs: number; metaMtimeMs: number; summary: SubagentSummary }>();
 
-function summarize(agentId: string, mtimeMs: number, records: any[]): SubagentSummary {
+function summarize(
+  agentId: string,
+  mtimeMs: number,
+  records: any[],
+  meta: { agentType: string | null; parentAgentId: string | null; toolUseId: string | null },
+  runId: string | null,
+): SubagentSummary {
   return {
     agentId,
     taskPrompt: firstUserText(records),
@@ -101,6 +159,12 @@ function summarize(agentId: string, mtimeMs: number, records: any[]): SubagentSu
     toolUseCount: countToolUses(records),
     mtimeMs,
     endsWithText: endsWithText(records),
+    agentType: meta.agentType,
+    parentAgentId: meta.parentAgentId,
+    toolUseId: meta.toolUseId,
+    startedAt: firstTs(records),
+    model: lastModel(records),
+    runId,
   };
 }
 
@@ -111,8 +175,10 @@ function summarize(agentId: string, mtimeMs: number, records: any[]): SubagentSu
 // `workflows` is the only subdirectory CC writes under subagents/, and runs are
 // exactly one level deep, so this is a bounded two-level walk, not open recursion.
 // journal.jsonl and agent-*.meta.json are ignored (the regex requires agent-*.jsonl).
-async function collectAgentFiles(dir: string): Promise<Array<{ agentId: string; path: string }>> {
-  const out: Array<{ agentId: string; path: string }> = [];
+async function collectAgentFiles(
+  dir: string,
+): Promise<Array<{ agentId: string; path: string; runId: string | null }>> {
+  const out: Array<{ agentId: string; path: string; runId: string | null }> = [];
   let names: string[];
   try {
     names = await readdir(dir);
@@ -122,7 +188,7 @@ async function collectAgentFiles(dir: string): Promise<Array<{ agentId: string; 
   for (const name of names) {
     const m = AGENT_FILE_RE.exec(name);
     if (m) {
-      out.push({ agentId: m[1], path: join(dir, name) });
+      out.push({ agentId: m[1], path: join(dir, name), runId: null });
       continue;
     }
     if (name !== "workflows") continue;
@@ -142,7 +208,8 @@ async function collectAgentFiles(dir: string): Promise<Array<{ agentId: string; 
       }
       for (const f of inner) {
         const mm = AGENT_FILE_RE.exec(f);
-        if (mm) out.push({ agentId: mm[1], path: join(runDir, f) });
+        // The <run> dir name is the workflow runId these agents belong to.
+        if (mm) out.push({ agentId: mm[1], path: join(runDir, f), runId: run });
       }
     }
   }
@@ -158,17 +225,20 @@ export async function listSubagents(
   const dir = subagentsDir(root, projectKey, sessionId);
   const files = await collectAgentFiles(dir);
   const out: SubagentSummary[] = [];
-  for (const { agentId, path: full } of files) {
+  for (const { agentId, path: full, runId } of files) {
     try {
       const st = await stat(full);
+      // The sidecar sits next to the jsonl: agent-<id>.jsonl → agent-<id>.meta.json.
+      const metaPath = full.replace(/\.jsonl$/, ".meta.json");
+      const metaMtimeMs = safeStatMs(metaPath);
       const cached = summaryCache.get(full);
-      if (cached && cached.mtimeMs === st.mtimeMs) {
+      if (cached && cached.mtimeMs === st.mtimeMs && cached.metaMtimeMs === metaMtimeMs) {
         out.push(cached.summary);
         continue;
       }
       const text = await readFile(full, "utf8");
-      const summary = summarize(agentId, st.mtimeMs, parseJsonLines(text));
-      summaryCache.set(full, { mtimeMs: st.mtimeMs, summary });
+      const summary = summarize(agentId, st.mtimeMs, parseJsonLines(text), readMeta(metaPath), runId);
+      summaryCache.set(full, { mtimeMs: st.mtimeMs, metaMtimeMs, summary });
       out.push(summary);
     } catch {
       // unreadable file — skip
