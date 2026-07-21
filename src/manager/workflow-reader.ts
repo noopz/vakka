@@ -119,13 +119,22 @@ function splitTopLevelObjects(body: string): string[] {
   return out;
 }
 
+export interface JournalEvent {
+  type: "started" | "result";
+  agentId: string;
+}
 export interface JournalState {
   started: Set<string>;
   finished: Set<string>;
+  // Ordered start/result events, preserved in on-disk (append) order. The
+  // monotonic phase pointer (spec §3) needs this ordering — folding into sets
+  // alone loses the burst boundaries the rule keys on.
+  events: JournalEvent[];
 }
 
-// Tail the live workflow journal, folding started/result lines into per-agent
-// sets. Degrades to empty sets on a missing/unreadable file (no throw).
+// Tail the live workflow journal. journal.jsonl is written in append order, so
+// `events` preserves that; `started`/`finished` are convenience folds.
+// Degrades to empty on a missing/unreadable file (no throw).
 export function readWorkflowJournal(
   session: string,
   key: string,
@@ -134,6 +143,7 @@ export function readWorkflowJournal(
 ): JournalState {
   const started = new Set<string>();
   const finished = new Set<string>();
+  const events: JournalEvent[] = [];
   let text: string;
   try {
     text = readFileSync(
@@ -141,14 +151,19 @@ export function readWorkflowJournal(
       "utf8",
     );
   } catch {
-    return { started, finished };
+    return { started, finished, events };
   }
   for (const r of parseJsonLines(text) as Array<{ type?: string; agentId?: string }>) {
     if (!r?.agentId) continue;
-    if (r.type === "started") started.add(r.agentId);
-    else if (r.type === "result") finished.add(r.agentId);
+    if (r.type === "started") {
+      started.add(r.agentId);
+      events.push({ type: "started", agentId: r.agentId });
+    } else if (r.type === "result") {
+      finished.add(r.agentId);
+      events.push({ type: "result", agentId: r.agentId });
+    }
   }
-  return { started, finished };
+  return { started, finished, events };
 }
 
 export interface WorkflowAgentRow {

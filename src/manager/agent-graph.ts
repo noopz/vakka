@@ -12,7 +12,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { listSubagents } from "./subagent-reader.js";
 import { discoverTasksDir, listBashTasks } from "./task-registry.js";
-import type { JournalState, WorkflowSnapshot } from "./workflow-reader.js";
+import type { JournalEvent, JournalState, WorkflowSnapshot } from "./workflow-reader.js";
 import { readWorkflowJournal, readWorkflowPlan, readWorkflowSnapshot } from "./workflow-reader.js";
 
 export interface RunInput {
@@ -30,23 +30,63 @@ export interface GraphInput {
   liveSessionIds: Set<string>;
 }
 
-// Monotonic current-phase pointer (spec §3): advance only when every started
-// agent has finished, then a new burst begins. Bounded by phaseCount-1.
-export function computeCurrentPhase(j: JournalState, phaseCount: number): number {
-  if (phaseCount <= 0) return 0;
-  const allResolved = j.started.size > 0 && [...j.started].every((id) => j.finished.has(id));
-  // crude but deterministic: pointer = min(finished-batches, phaseCount-1).
-  // A batch boundary is "all prior started resolved"; we approximate the count
-  // of completed phases as (allResolved ? finishedCount-based step : current).
-  const step = allResolved ? 1 : 0;
-  const done = Math.min(j.finished.size === 0 ? 0 : step, phaseCount - 1);
-  return done;
+// Monotonic current-phase pointer (spec §3). Replays the ORDERED journal events:
+// the pointer starts at 0 and advances by one only when a NEW `started` burst
+// begins after every prior started agent has resolved (a full drain). It never
+// moves backward and is capped at phaseCount-1. Returns null when there's no
+// plan (phaseCount 0) — honest "unknown" rather than a fake 0.
+export function computeCurrentPhase(events: JournalEvent[], phaseCount: number): number | null {
+  if (phaseCount <= 0) return null;
+  let ptr = 0;
+  let pending = 0;
+  let sawStarted = false;
+  let drained = false; // a prior burst has fully resolved → next started advances
+  for (const e of events) {
+    if (e.type === "started") {
+      if (pending === 0 && sawStarted && drained) {
+        ptr = Math.min(ptr + 1, phaseCount - 1);
+        drained = false;
+      }
+      pending++;
+      sawStarted = true;
+    } else {
+      // result
+      if (pending > 0) pending--;
+      if (pending === 0 && sawStarted) drained = true;
+    }
+  }
+  return ptr;
 }
 
 function subStatus(s: SubagentSummary, live: boolean, notif?: TaskNotification): NodeStatus {
   if (notif?.status) return notif.status as NodeStatus;
   if (s.endsWithText) return "completed";
   return live ? "running" : "interrupted";
+}
+
+// Row summaries are for the tree/inspector preview only — the full transcript is
+// fetched lazily. Cap so a big graph doesn't ship hundreds of KB of report text.
+const SUMMARY_MAX = 500;
+const cap = (s: string | null): string | null => (s == null ? null : s.slice(0, SUMMARY_MAX));
+
+// Map a wf.json workflow_agent.state (authoritative post-hoc) onto a NodeStatus.
+// Returns null for an unrecognized/absent state so the caller keeps its value.
+function workflowStateStatus(state: string | null): NodeStatus | null {
+  switch (state) {
+    case "done":
+      return "completed";
+    case "failed":
+    case "error":
+      return "failed";
+    case "killed":
+    case "stopped":
+      return "killed";
+    case "running":
+    case "start":
+      return "running";
+    default:
+      return null;
+  }
 }
 
 // Attention-first ordering for a LIVE monitoring view: anomalies you must act on
@@ -102,7 +142,7 @@ export function buildAgentGraph(input: GraphInput): AgentGraph {
       durationMs: notif?.usage?.durationMs ?? null,
       lastActivityMs: s.mtimeMs,
       phaseIndex: null,
-      summary: s.finalReport,
+      summary: cap(s.finalReport),
     });
   }
   for (const b of input.bashTasks) {
@@ -113,7 +153,10 @@ export function buildAgentGraph(input: GraphInput): AgentGraph {
       parentId: input.sessionId,
       runId: null,
       title: b.taskId,
-      status: (notif?.status as NodeStatus) ?? (live ? "running" : "unknown"),
+      // No on-disk terminal signal for bash in P1a (notifications empty), so a
+      // live session must NOT default to "running" (a finished bash would show
+      // running forever) — "unknown" is the honest open-enum value.
+      status: (notif?.status as NodeStatus) ?? "unknown",
       agentType: null,
       model: null,
       tokens: null,
@@ -127,7 +170,7 @@ export function buildAgentGraph(input: GraphInput): AgentGraph {
   }
   const runs: AgentGraphRun[] = input.runs.map((r) => {
     const phases = r.snapshot?.phases?.length ? r.snapshot.phases : (r.plan ?? []);
-    // apply exact phaseIndex from the snapshot to agent nodes when present
+    // Apply exact per-agent data from the snapshot (post-hoc, authoritative).
     if (r.snapshot) {
       for (const a of r.snapshot.agents) {
         const n = nodes.find((x) => x.id === a.agentId);
@@ -135,15 +178,37 @@ export function buildAgentGraph(input: GraphInput): AgentGraph {
           n.phaseIndex = a.phaseIndex;
           if (a.model) n.model = a.model;
           if (a.tokens != null) n.tokens = a.tokens;
+          if (a.durationMs != null) n.durationMs = a.durationMs;
+          const st = workflowStateStatus(a.state);
+          if (st) n.status = st; // wf.json state overrides the endsWithText heuristic
         }
       }
     }
     const status: NodeStatus = (r.snapshot?.status as NodeStatus) ?? (live ? "running" : "unknown");
+    // Emit a workflow GROUP node so its agents' parentId (= runId) resolves to a
+    // real node (spec §4/§5: runs render as group nodes; parentId is the only edge).
+    nodes.push({
+      id: r.runId,
+      kind: "workflow",
+      parentId: input.sessionId,
+      runId: r.runId,
+      title: r.runId,
+      status,
+      agentType: null,
+      model: null,
+      tokens: null,
+      toolUses: null,
+      startedAt: null,
+      durationMs: null,
+      lastActivityMs: null,
+      phaseIndex: null,
+      summary: null,
+    });
     return {
       runId: r.runId,
       status,
       phases,
-      currentPhaseIndex: r.snapshot ? null : computeCurrentPhase(r.journal, phases.length),
+      currentPhaseIndex: r.snapshot ? null : computeCurrentPhase(r.journal.events, phases.length),
       iterations: {},
     };
   });

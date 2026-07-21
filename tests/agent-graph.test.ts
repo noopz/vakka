@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { buildAgentGraph, computeCurrentPhase } from "../src/manager/agent-graph.js";
 import type { SubagentSummary } from "../src/shared/background-task-types.js";
+import type { JournalEvent } from "../src/manager/workflow-reader.js";
+
+const start = (id: string): JournalEvent => ({ type: "started", agentId: id });
+const result = (id: string): JournalEvent => ({ type: "result", agentId: id });
 
 function sub(p: Partial<SubagentSummary>): SubagentSummary {
   return {
@@ -20,14 +24,42 @@ function sub(p: Partial<SubagentSummary>): SubagentSummary {
   };
 }
 
-describe("computeCurrentPhase (monotonic pointer)", () => {
-  test("advances only when all prior started agents have finished", () => {
-    // phase 0 agents started but not all finished → pointer stays 0
-    expect(computeCurrentPhase({ started: new Set(["a1", "a2"]), finished: new Set(["a1"]) }, 3)).toBe(0);
-    // all started finished → next burst → pointer 1
-    expect(
-      computeCurrentPhase({ started: new Set(["a1", "a2", "a3"]), finished: new Set(["a1", "a2", "a3"]) }, 3),
-    ).toBe(1);
+describe("computeCurrentPhase (monotonic pointer, ordered replay)", () => {
+  test("stays at 0 during the first burst", () => {
+    expect(computeCurrentPhase([start("a1"), start("a2"), result("a1")], 3)).toBe(0);
+  });
+
+  test("advances to 1 when a new burst begins after phase 0 fully drains", () => {
+    const ev = [start("a1"), start("a2"), result("a1"), result("a2"), start("a3")];
+    expect(computeCurrentPhase(ev, 3)).toBe(1);
+  });
+
+  test("does NOT regress: a second agent in phase 1 (pending) keeps the pointer at 1", () => {
+    // This is the exact bug the old impl had (0→1→0). Pointer must stay 1.
+    const ev = [
+      start("a1"), start("a2"), result("a1"), result("a2"), // phase 0 drains
+      start("a3"), // → phase 1
+      start("a4"), // pending, NOT a new drained burst → stays 1
+    ];
+    expect(computeCurrentPhase(ev, 3)).toBe(1);
+  });
+
+  test("advances across multiple phases and saturates at phaseCount-1", () => {
+    const ev = [
+      start("a1"), result("a1"), // phase 0 drains
+      start("a2"), result("a2"), // → 1, drains
+      start("a3"), result("a3"), // → 2, drains
+      start("a4"), result("a4"), // → would be 3, capped at 2 (phaseCount 3)
+    ];
+    expect(computeCurrentPhase(ev, 3)).toBe(2);
+  });
+
+  test("no plan (phaseCount 0) → null (honest unknown, not a fake 0)", () => {
+    expect(computeCurrentPhase([start("a1")], 0)).toBeNull();
+  });
+
+  test("empty journal → pointer 0", () => {
+    expect(computeCurrentPhase([], 3)).toBe(0);
   });
 });
 
