@@ -1017,6 +1017,64 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
     res.json({ ok: true, sessionId });
   });
 
+  // Best-effort, model-mediated "request stop" for a background task. This is
+  // NOT a hard kill — there is no per-task process handle. We deliver a
+  // natural-language instruction to the live agent's input (the SAME MQTT
+  // input publish the messages route uses) and let the model decide whether to
+  // honor it via its TaskStop tool. The response reports only whether the
+  // instruction was *delivered*, never that the task actually stopped.
+  //
+  // `:id` is the agent-graph key (sdk_session_id), matching the other
+  // /sessions/:id/agent-graph* routes; we resolve it to the vakka session row
+  // (falling back to a primary-key lookup) so we can publish to its input
+  // topic. Delivery only makes sense for a live pty-spawned/sdk-wrapper session
+  // whose input topic has a consumer — rc sessions have none here, so they
+  // report delivered:false rather than silently dropping the instruction.
+  router.post("/sessions/:id/request-stop", (req, res) => {
+    const id = req.params.id;
+    const { taskId } = req.body as { taskId?: string };
+    if (!isUuid(id)) {
+      res.status(400).json({ error: "invalid session id" });
+      return;
+    }
+    if (typeof taskId !== "string" || !/^b[0-9a-z]+$/i.test(taskId)) {
+      res.status(400).json({ error: "invalid taskId" });
+      return;
+    }
+
+    const session = queries.getSessionsBySdkIds(db, [id]).get(id) ?? queries.getSession(db, id);
+    const live =
+      session != null &&
+      ["starting", "running", "waiting_permission", "waiting_input"].includes(session.status);
+    const deliverable =
+      session != null &&
+      live &&
+      (session.control_mode === "pty-spawned" || session.control_mode === "sdk-wrapper");
+
+    let delivered = false;
+    if (session && deliverable) {
+      const instruction = `Please stop the background task ${taskId} using the TaskStop tool.`;
+      // Persist+broadcast so the requested stop is visible in the transcript
+      // (the wrapper does not echo input back), then publish to the input
+      // topic exactly like the plain live-delivery path of POST /messages.
+      persistAndBroadcastUserText(db, session.id, instruction);
+      const t = topics(session.id);
+      mqttClient.publish(t.input, JSON.stringify({ text: instruction }));
+      delivered = true;
+      logger.info(
+        "api",
+        `[${session.id.slice(0, 8)}] best-effort request-stop delivered for task ${taskId}`,
+      );
+    } else {
+      logger.info(
+        "api",
+        `[${id.slice(0, 8)}] request-stop for task ${taskId} not delivered (no live pty/wrapper target)`,
+      );
+    }
+
+    res.json({ ok: true, delivered });
+  });
+
   // ── Permission & Question responses ──────────────────────────────────
 
   router.post("/sessions/:id/permission", (req, res) => {

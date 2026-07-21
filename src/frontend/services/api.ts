@@ -248,6 +248,20 @@ export function sendMessage(sessionId: string, text: string, images?: { type: st
   });
 }
 
+// Best-effort, model-mediated request to stop a background task. Delivers a
+// natural-language instruction to the live agent's input; the model may honor
+// it via its TaskStop tool. `delivered` reports only that the instruction was
+// sent, NEVER that the task actually stopped.
+export function requestStopTask(sdkId: string, taskId: string, projectPath?: string) {
+  return request<{ ok: boolean; delivered: boolean }>(
+    `/api/sessions/${encodeURIComponent(sdkId)}/request-stop`,
+    {
+      method: "POST",
+      body: JSON.stringify({ taskId, projectPath }),
+    },
+  );
+}
+
 export function respondPermission(
   sessionId: string,
   decision: "allow" | "deny" | "allow_always",
