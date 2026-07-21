@@ -72,6 +72,13 @@ describe("parseTaskNotifications", () => {
     expect(map.size).toBe(1);
     expect(map.get("a1")?.status).toBe("completed");
   });
+
+  test("parseTaskNotifications maps stopped→killed (was dropped entirely)", () => {
+    const map = parseTaskNotifications([
+      { type: "queue-operation", content: "<task-notification><task-id>w1</task-id><status>stopped</status></task-notification>" },
+    ]);
+    expect(map.get("w1")?.status).toBe("killed");
+  });
 });
 
 describe("discoverTasksDir / listBashTasks", () => {

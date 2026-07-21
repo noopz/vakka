@@ -28,6 +28,7 @@ function tag(block: string, name: string): string | null {
 
 function asStatus(s: string | null): BackgroundTaskStatus | null {
   if (s === "completed" || s === "failed" || s === "killed" || s === "running") return s;
+  if (s === "stopped") return "killed"; // CC 2.1.207 TaskStop reports "stopped"
   return null;
 }
 
