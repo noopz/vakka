@@ -8,6 +8,7 @@ import type {
   WorkflowPhase,
 } from "../shared/agent-graph-types.js";
 import type { BashTask, SubagentSummary, TaskNotification } from "../shared/background-task-types.js";
+import { type AgentGraphSummary, summarizeGraph } from "../shared/agent-graph-summary.js";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { readJsonlRecordsCached } from "./jsonl-cache.js";
@@ -279,29 +280,14 @@ export function buildAgentGraph(input: GraphInput): AgentGraph {
   return { sessionId: input.sessionId, nodes: [session, ...rest], runs, updatedAt: 0 };
 }
 
-// App-wide chip feed: a tiny rollup of a session's graph — does it have a
-// workflow run, which phase it's on (1-based, out of total), how many agents
-// are still running, how many ended badly, and the total tokens burned. Pure
-// over the built graph so it unit-tests without any I/O.
-export interface AgentGraphSummary {
-  hasRun: boolean;
-  phase: [number, number] | null;
-  running: number;
-  failed: number;
-  tokens: number;
-}
+// App-wide chip feed. The rollup lives in the shared `agent-graph-summary`
+// module so the frontend's SwarmChip and this server-side builder share ONE
+// implementation. Kept here as a thin re-exporting delegate for back-compat
+// (existing callers/tests import buildAgentGraphSummary from the manager).
+export type { AgentGraphSummary };
 
 export function buildAgentGraphSummary(g: AgentGraph): AgentGraphSummary {
-  const agents = g.nodes.filter((n) => n.kind === "agent" || n.kind === "bash");
-  const running = agents.filter((n) => n.status === "running").length;
-  const failed = agents.filter(
-    (n) => n.status === "failed" || n.status === "killed" || n.status === "interrupted",
-  ).length;
-  const tokens = agents.reduce((a, n) => a + (n.tokens ?? 0), 0);
-  const run = g.runs[0];
-  const phase: [number, number] | null =
-    run && run.currentPhaseIndex != null ? [run.currentPhaseIndex + 1, run.phases.length] : null;
-  return { hasRun: g.runs.length > 0, phase, running, failed, tokens };
+  return summarizeGraph(g);
 }
 
 // Cold-build: read a session's on-disk artifacts and compose the AgentGraph.

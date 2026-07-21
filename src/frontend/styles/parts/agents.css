@@ -440,3 +440,49 @@
   color: var(--fg-1);
   white-space: pre-wrap;
 }
+
+/* ---- SwarmChip — app-wide swarm rollup (session-list + chat header) ---- */
+.swarm-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--amber);
+  background: var(--amber-dim);
+  border: 1px solid var(--amber-edge);
+  border-radius: var(--radius-pill);
+  padding: 3px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+}
+.swarm-chip:hover {
+  background: var(--bg-3);
+}
+.swarm-chip .swarm-chip-dot {
+  font-size: 9px;
+}
+.swarm-chip .swarm-chip-label {
+  font-weight: 600;
+}
+.swarm-chip .swarm-chip-detail {
+  color: var(--fg-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.swarm-chip.has-failed {
+  color: var(--danger);
+  background: var(--error-bg);
+  border-color: var(--danger);
+}
+.swarm-chip.has-failed .swarm-chip-detail {
+  color: var(--danger);
+}
+/* list variant sits on its own line under the session verb */
+.swarm-chip.is-list {
+  margin-top: 4px;
+  font-size: 10px;
+  padding: 2px 6px;
+}

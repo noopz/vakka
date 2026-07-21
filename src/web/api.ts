@@ -15,6 +15,7 @@ import { listExternalCandidates } from "../manager/external-transcripts.js";
 import { decodeTranscript } from "../manager/transcript-decoder.js";
 import { listSubagents, decodeSubagent } from "../manager/subagent-reader.js";
 import { readAgentGraph } from "../manager/agent-graph.js";
+import { summarizeGraph } from "../shared/agent-graph-summary.js";
 import {
   parseTaskNotifications,
   discoverTasksDir,
@@ -684,6 +685,36 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
     } catch (err) {
       logger.error("api", "Failed to build agent graph", err);
       res.status(500).json({ error: "Failed to build agent graph" });
+    }
+  });
+
+  // Cheap rollup of a session's graph for the app-wide SwarmChip — the same
+  // build as /agent-graph but returns only the tiny summary, so the session
+  // list can fetch it lazily per visible session without shipping the full
+  // node/run payload. Same guards + projectKey strip as the graph route.
+  router.get("/sessions/:id/agent-graph/summary", async (req, res) => {
+    try {
+      const sdkId = req.params.id;
+      const projectPath = String(req.query.projectPath ?? "");
+      if (!projectPath) {
+        res.status(400).json({ error: "projectPath query param is required" });
+        return;
+      }
+      if (!isUuid(sdkId)) {
+        res.status(400).json({ error: "invalid session id" });
+        return;
+      }
+      const projectKey = projectKeyForCwd(projectPath);
+      const liveSessionIds = new Set(
+        listLiveProcesses()
+          .map((p) => p.sdk_session_id)
+          .filter((x): x is string => !!x),
+      );
+      const graph = await readAgentGraph(sdkId, projectKey, { liveSessionIds });
+      res.json(summarizeGraph(graph));
+    } catch (err) {
+      logger.error("api", "Failed to build agent graph summary", err);
+      res.status(500).json({ error: "Failed to build agent graph summary" });
     }
   });
 

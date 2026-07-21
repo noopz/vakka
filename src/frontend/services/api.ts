@@ -2,6 +2,7 @@ import { getAuthHeader } from "./auth.js";
 import type { NormalizedMessage } from "../../shared/message-types.js";
 import type { BackgroundTask, QueuedMessage } from "../../shared/background-task-types.js";
 import type { AgentGraph } from "../../shared/agent-graph-types.js";
+import type { AgentGraphSummary } from "../../shared/agent-graph-summary.js";
 
 const BASE = "";
 
@@ -205,6 +206,14 @@ export function fetchBackgroundTasks(sdkSessionId: string, projectPath: string) 
 export function fetchAgentGraph(sdkId: string, projectPath: string) {
   return request<AgentGraph>(
     `/api/sessions/${encodeURIComponent(sdkId)}/agent-graph?projectPath=${encodeURIComponent(projectPath)}`,
+  );
+}
+
+// Cheap per-session rollup for the SwarmChip — cheaper than the full graph, so
+// the session list can fetch it lazily per visible session with a run.
+export function fetchAgentGraphSummary(sdkId: string, projectPath: string) {
+  return request<AgentGraphSummary>(
+    `/api/sessions/${encodeURIComponent(sdkId)}/agent-graph/summary?projectPath=${encodeURIComponent(projectPath)}`,
   );
 }
 

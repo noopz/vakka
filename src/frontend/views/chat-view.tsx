@@ -39,6 +39,9 @@ import { BackgroundTasksPanel } from "../components/background-tasks-panel.js";
 import { QueuedMessages } from "../components/queued-messages.js";
 import { buildToolInputMap } from "../utils/tool-pairing.js";
 import { useBackgroundTasks } from "../hooks/use-background-tasks.js";
+import { useAgentGraph } from "../hooks/use-agent-graph.js";
+import { SwarmChip } from "../components/swarm-chip.js";
+import { summarizeGraph } from "../../shared/agent-graph-summary.js";
 import type { Message } from "../types.js";
 import type { NormalizedMessage } from "../../shared/message-types.js";
 import { formatRelative } from "../utils/time.js";
@@ -846,6 +849,14 @@ export function ChatView() {
   const sessionProjectPath = session?.project_path ?? null;
   const { bgTasks, turnInFlight, queuedMsgs } = useBackgroundTasks(sdkId, sessionProjectPath);
 
+  // Live agent-graph → compact swarm rollup for the header strip. Same live
+  // WS-push + GET-seed source the Agents route uses; summarized via the shared
+  // pure helper so the chip and the server agree on the shape.
+  const agentGraph = useAgentGraph(sdkId, sessionProjectPath);
+  const swarmSummary = useComputed(() =>
+    agentGraph.value ? summarizeGraph(agentGraph.value) : null,
+  );
+
   // Load older messages on scroll-to-top
   async function loadOlderMessages() {
     const capturedSessionId = sessionId;
@@ -1313,6 +1324,13 @@ export function ChatView() {
               ${cost.value < 0.01 ? cost.value.toFixed(3) : cost.value.toFixed(2)}
             </span>
           )}
+          <SwarmChip
+            variant="strip"
+            summary={swarmSummary.value}
+            onOpen={() => {
+              if (sdkId) nav.goAgents(sdkId);
+            }}
+          />
           <button
             class={`ch-pill auto-toggle${permissionMode.value === "auto" ? " is-on" : ""}`}
             onClick={() => setMode(permissionMode.value === "auto" ? "default" : "auto")}
