@@ -3,8 +3,11 @@ import type { Server } from "node:http";
 import type { MqttClient } from "mqtt";
 import type { Database } from "bun:sqlite";
 import { topics, extractSessionId, extractSubtopic, systemTopics } from "../shared/mqtt.js";
-import { getChatMessages } from "../db/queries.js";
+import { getChatMessages, getSession } from "../db/queries.js";
 import { rowToNormalizedMessage } from "../manager/chat-message-projection.js";
+import { attachPublishingWatcher, detachWatcher } from "../manager/agent-graph-watcher.js";
+import { projectKeyForCwd } from "../manager/project-key.js";
+import { listLiveProcesses } from "../manager/live-processes.js";
 import { validateWsAuth } from "./auth.js";
 import { logger } from "../shared/logger.js";
 import type { NormalizedMessage } from "../shared/message-types.js";
@@ -30,6 +33,11 @@ export function isManagerOnline(): boolean {
 interface ClientState {
   subscribedSessions: Set<string>;
   mqttHandler: (topic: string, payload: Buffer) => void;
+  // Per (client, session) agent-graph watcher identity: the sdk session id + the
+  // project key used to locate on-disk artifacts (distinct from the DB session
+  // id that keys the MQTT topic). Recorded on subscribe so we can detach without
+  // re-querying the DB (the row may be gone by cleanup time).
+  graphKeys: Map<string, { session: string; key: string }>;
 }
 
 const clientStates = new WeakMap<WebSocket, ClientState>();
@@ -97,6 +105,12 @@ export function setupWebSocket(server: Server, mqttClient: MqttClient, db: Datab
   });
   mqttClient.subscribe("vakka/sessions/+/commands", (err) => {
     if (err) logger.error("ws", "Failed to subscribe to commands wildcard", err);
+  });
+  // Live agent-graph snapshots published by the per-session watcher (attached on
+  // client subscribe below). Fanned out to subscribed clients by the per-client
+  // handler's generic mqtt forward — same path as `output` deltas.
+  mqttClient.subscribe("vakka/sessions/+/agent-graph", (err) => {
+    if (err) logger.error("ws", "Failed to subscribe to agent-graph wildcard", err);
   });
   mqttClient.on("message", (topic, payload) => {
     const sid = extractSessionId(topic);
@@ -234,6 +248,7 @@ export function setupWebSocket(server: Server, mqttClient: MqttClient, db: Datab
     const state: ClientState = {
       subscribedSessions: new Set(),
       mqttHandler,
+      graphKeys: new Map(),
     };
     clientStates.set(ws, state);
 
@@ -307,7 +322,7 @@ function handleClientMessage(
     case "subscribe": {
       const { sessionId } = msg;
       if (!sessionId) return;
-      subscribeToSession(state, sessionId, mqttClient);
+      subscribeToSession(state, sessionId, mqttClient, db);
       // Replay the in-flight stream watermark so a client that navigated
       // away mid-stream can resume without losing the prefix.
       const snap = streamSnapshots.get(sessionId);
@@ -395,7 +410,7 @@ function handleClientMessage(
       }
 
       // Then subscribe to live updates
-      subscribeToSession(state, sessionId, mqttClient);
+      subscribeToSession(state, sessionId, mqttClient, db);
       logger.info("ws", `Client caught up on session ${sessionId}, ${messages.length} messages`);
       break;
     }
@@ -409,10 +424,35 @@ function subscribeToSession(
   state: ClientState,
   sessionId: string,
   mqttClient: MqttClient,
+  db: Database,
 ): void {
   if (state.subscribedSessions.has(sessionId)) return;
 
   state.subscribedSessions.add(sessionId);
+
+  // Attach a live agent-graph watcher for this (client, session). The watcher is
+  // internally ref-counted, so attaching once per client and detaching once on
+  // unsubscribe/cleanup keeps the fs handles alive exactly as long as some client
+  // watches the session. Best-effort: a missing DB row / sdk id just means no
+  // live graph (the GET endpoint still cold-builds).
+  try {
+    const row = getSession(db, sessionId);
+    const sdkId = row?.sdk_session_id ?? null;
+    if (row && sdkId) {
+      const key = projectKeyForCwd(row.project_path);
+      const liveSessionIds = new Set(
+        listLiveProcesses()
+          .map((p) => p.sdk_session_id)
+          .filter((x): x is string => !!x),
+      );
+      // topicSessionId = the DB session id clients subscribe with (keys the MQTT
+      // topic + fan-out filter); session/key = sdk id + project key for reads.
+      attachPublishingWatcher(mqttClient, sessionId, sdkId, key, { liveSessionIds });
+      state.graphKeys.set(sessionId, { session: sdkId, key });
+    }
+  } catch (err) {
+    logger.warn("ws", `agent-graph watcher attach failed for ${sessionId}`, err);
+  }
 
   const count = mqttSubCounts.get(sessionId) ?? 0;
   mqttSubCounts.set(sessionId, count + 1);
@@ -446,6 +486,14 @@ function unsubscribeFromSession(
   if (!state.subscribedSessions.has(sessionId)) return;
 
   state.subscribedSessions.delete(sessionId);
+
+  // Detach this client's agent-graph watcher (ref-counted; the last detach tears
+  // down the fs handles).
+  const gk = state.graphKeys.get(sessionId);
+  if (gk) {
+    detachWatcher(gk.session, gk.key);
+    state.graphKeys.delete(sessionId);
+  }
 
   const count = (mqttSubCounts.get(sessionId) ?? 1) - 1;
   if (count <= 0) {

@@ -25,6 +25,9 @@ export function topics(sessionId: string) {
     // Loaded slash-command list, parsed from the binary's /context render
     // (pty-spawned). Manager produces it; the web WS forwards it to the browser.
     commands: `${base}/commands`,
+    // Live agent-graph snapshots. The web process's agent-graph watcher publishes
+    // here on artifact change; websocket.ts fans it out to subscribed clients.
+    agentGraph: `${base}/agent-graph`,
   };
 }
 

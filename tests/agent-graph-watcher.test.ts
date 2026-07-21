@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   _watcherCount,
+  attachPublishingWatcher,
   attachWatcher,
   detachWatcher,
 } from "../src/manager/agent-graph-watcher.js";
@@ -99,6 +100,42 @@ describe("agent-graph-watcher", () => {
     writeFileSync(join(sd, "agent-c1.jsonl"), AGENT_RECORD);
     await wait(250);
     expect(graphs.at(-1)?.nodes.some((n) => n.id === "c1")).toBe(true);
+
+    detachWatcher(S, KEY);
+    expect(_watcherCount()).toBe(0);
+  });
+
+  test("attachPublishingWatcher publishes a parseable AgentGraph to the agent-graph topic on change", async () => {
+    const root = tempRoot();
+    const S = "eeeeeeee-5555-4eee-8eee-eeeeeeeeeeee";
+    const sd = join(root, KEY, S, "subagents");
+    mkdirSync(sd, { recursive: true });
+
+    const published: { topic: string; payload: string }[] = [];
+    const fakeMqtt = {
+      publish: (topic: string, payload: string) => {
+        published.push({ topic, payload });
+      },
+    };
+
+    // topicSessionId === session here (they coincide for pty/external sessions;
+    // the web wiring passes them separately for sdk-wrapper sessions).
+    attachPublishingWatcher(fakeMqtt, S, S, KEY, {
+      projectsRoot: root,
+      liveSessionIds: new Set([S]),
+      debounceMs: 20,
+      pollMs: 40,
+    });
+
+    writeFileSync(join(sd, "agent-e1.jsonl"), AGENT_RECORD);
+    await wait(200);
+
+    // The first publish is the initial (empty) snapshot fired on attach; the
+    // artifact write triggers a later publish carrying the new node.
+    const hits = published.filter((p) => p.topic === `vakka/sessions/${S}/agent-graph`);
+    expect(hits.length).toBeGreaterThan(0);
+    const graph = JSON.parse(hits.at(-1)!.payload) as AgentGraph;
+    expect(graph.nodes.some((n) => n.id === "e1")).toBe(true);
 
     detachWatcher(S, KEY);
     expect(_watcherCount()).toBe(0);

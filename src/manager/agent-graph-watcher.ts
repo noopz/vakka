@@ -13,6 +13,7 @@ import { type FSWatcher, watch } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { AgentGraph } from "../shared/agent-graph-types.js";
+import { topics } from "../shared/mqtt.js";
 import { readAgentGraph } from "./agent-graph.js";
 
 export interface AttachOpts {
@@ -126,4 +127,33 @@ export function detachWatcher(session: string, key: string): void {
 // Test seam: number of live watcher entries.
 export function _watcherCount(): number {
   return reg.size;
+}
+
+// Minimal publish surface — a real MqttClient satisfies this structurally, and a
+// test can hand in a tiny fake that just records calls.
+export interface AgentGraphPublisher {
+  publish(topic: string, message: string): void;
+}
+
+// Web-process adapter: attach a watcher whose every rebuilt graph is published to
+// the session's agent-graph MQTT topic (JSON), where websocket.ts fans it out to
+// subscribed WS clients. `topicSessionId` keys the topic (the id clients
+// subscribe with — the DB session id); `session`+`key` locate the on-disk
+// artifacts (the sdk session id + project key). They coincide for pty/external
+// sessions but differ for sdk-wrapper sessions, hence the split. Ref-counted via
+// attachWatcher; tear down with the plain detachWatcher(session, key).
+export function attachPublishingWatcher(
+  publisher: AgentGraphPublisher,
+  topicSessionId: string,
+  session: string,
+  key: string,
+  opts: Omit<AttachOpts, "onGraph">,
+): void {
+  const topic = topics(topicSessionId).agentGraph;
+  attachWatcher(session, key, {
+    ...opts,
+    onGraph: (g) => {
+      publisher.publish(topic, JSON.stringify(g));
+    },
+  });
 }
