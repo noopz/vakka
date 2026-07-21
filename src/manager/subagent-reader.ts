@@ -104,6 +104,51 @@ function summarize(agentId: string, mtimeMs: number, records: any[]): SubagentSu
   };
 }
 
+// Enumerate agent-*.jsonl files under a subagents dir, INCLUDING those a Workflow
+// run stores one level deeper at subagents/workflows/<runDir>/. Without the
+// workflows descent, a session whose only agents are workflow agents lists as
+// empty — invisible in vakka (and the A2 fix keeps them out of the chat too).
+// `workflows` is the only subdirectory CC writes under subagents/, and runs are
+// exactly one level deep, so this is a bounded two-level walk, not open recursion.
+// journal.jsonl and agent-*.meta.json are ignored (the regex requires agent-*.jsonl).
+async function collectAgentFiles(dir: string): Promise<Array<{ agentId: string; path: string }>> {
+  const out: Array<{ agentId: string; path: string }> = [];
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch {
+    return out;
+  }
+  for (const name of names) {
+    const m = AGENT_FILE_RE.exec(name);
+    if (m) {
+      out.push({ agentId: m[1], path: join(dir, name) });
+      continue;
+    }
+    if (name !== "workflows") continue;
+    let runs: string[];
+    try {
+      runs = await readdir(join(dir, name));
+    } catch {
+      continue;
+    }
+    for (const run of runs) {
+      const runDir = join(dir, name, run);
+      let inner: string[];
+      try {
+        inner = await readdir(runDir);
+      } catch {
+        continue; // a stray file (not a run dir) — skip
+      }
+      for (const f of inner) {
+        const mm = AGENT_FILE_RE.exec(f);
+        if (mm) out.push({ agentId: mm[1], path: join(runDir, f) });
+      }
+    }
+  }
+  return out;
+}
+
 export async function listSubagents(
   sessionId: string,
   projectKey: string,
@@ -111,17 +156,9 @@ export async function listSubagents(
 ): Promise<SubagentSummary[]> {
   const root = opts.projectsRoot ?? join(homedir(), ".claude/projects");
   const dir = subagentsDir(root, projectKey, sessionId);
-  let names: string[];
-  try {
-    names = await readdir(dir);
-  } catch {
-    return [];
-  }
+  const files = await collectAgentFiles(dir);
   const out: SubagentSummary[] = [];
-  for (const name of names) {
-    const m = AGENT_FILE_RE.exec(name);
-    if (!m) continue;
-    const full = join(dir, name);
+  for (const { agentId, path: full } of files) {
     try {
       const st = await stat(full);
       const cached = summaryCache.get(full);
@@ -130,7 +167,7 @@ export async function listSubagents(
         continue;
       }
       const text = await readFile(full, "utf8");
-      const summary = summarize(m[1], st.mtimeMs, parseJsonLines(text));
+      const summary = summarize(agentId, st.mtimeMs, parseJsonLines(text));
       summaryCache.set(full, { mtimeMs: st.mtimeMs, summary });
       out.push(summary);
     } catch {
@@ -154,7 +191,16 @@ export async function decodeSubagent(
 ): Promise<NormalizedMessage[]> {
   const root = opts.projectsRoot ?? join(homedir(), ".claude/projects");
   const dir = subagentsDir(root, projectKey, sessionId);
-  const full = join(dir, `agent-${agentId}.jsonl`);
+  // Fast path: top-level agent file. Fall back to the workflow run dirs so a
+  // workflow-nested agent can be drilled into by id (same discovery as listing).
+  let full = join(dir, `agent-${agentId}.jsonl`);
+  try {
+    await stat(full);
+  } catch {
+    const found = (await collectAgentFiles(dir)).find((f) => f.agentId === agentId);
+    if (!found) return [];
+    full = found.path;
+  }
   let text: string;
   try {
     text = await readFile(full, "utf8");

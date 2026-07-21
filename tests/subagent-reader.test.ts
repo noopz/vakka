@@ -102,3 +102,55 @@ describe("decodeSubagent", () => {
     expect(kinds).toContain("assistant");
   });
 });
+
+// A Workflow run stores its agents under subagents/workflows/wf_<runId>/, not at
+// the top of subagents/. The non-recursive listing skipped them entirely, so a
+// session whose only agents were workflow agents showed NOTHING in vakka (and the
+// A2 subagent-stream suppression means the chat is empty too). These agents must
+// be discovered — and drilled into — like any other.
+describe("listSubagents: workflow-nested agents (recursive)", () => {
+  const WF_SESSION = "bbbbbbbb-2222-4bbb-8bbb-bbbbbbbbbbbb";
+  beforeAll(() => {
+    const sd = join(root, KEY, WF_SESSION, "subagents");
+    mkdirSync(sd, { recursive: true });
+    // one ordinary flat subagent
+    writeFileSync(
+      join(sd, "agent-a0000000000000001.jsonl"),
+      jsonl([
+        { type: "user", message: { role: "user", content: "flat task" } },
+        { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "flat done" }] } },
+      ]),
+    );
+    // a workflow run dir with two agents + a journal + a meta sidecar (both skipped)
+    const wf = join(sd, "workflows", "wf_abcdef01-001");
+    mkdirSync(wf, { recursive: true });
+    writeFileSync(
+      join(wf, "agent-b0000000000000002.jsonl"),
+      jsonl([
+        { type: "user", message: { role: "user", content: "verify pty-lock" } },
+        { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "verified" }] } },
+      ]),
+    );
+    writeFileSync(
+      join(wf, "agent-b0000000000000003.jsonl"),
+      jsonl([
+        { type: "user", message: { role: "user", content: "verify cache" } },
+        { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "cache ok" }] } },
+      ]),
+    );
+    writeFileSync(join(wf, "journal.jsonl"), jsonl([{ type: "started", agentId: "b0000000000000002" }]));
+    writeFileSync(join(wf, "agent-b0000000000000002.meta.json"), JSON.stringify({ agentType: "workflow-subagent" }));
+  });
+
+  test("lists workflow-nested agents alongside flat ones, skipping journal + meta", async () => {
+    const list = await listSubagents(WF_SESSION, KEY, { projectsRoot: root });
+    const ids = list.map((s) => s.agentId).sort();
+    expect(ids).toEqual(["a0000000000000001", "b0000000000000002", "b0000000000000003"]);
+    expect(list.find((s) => s.agentId === "b0000000000000002")?.finalReport).toBe("verified");
+  });
+
+  test("decodeSubagent resolves a workflow-nested agent by id", async () => {
+    const rows = await decodeSubagent(WF_SESSION, KEY, "b0000000000000003", { projectsRoot: root });
+    expect(rows.map((r) => r.kind)).toContain("assistant");
+  });
+});
