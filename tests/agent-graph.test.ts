@@ -143,6 +143,55 @@ describe("buildAgentGraph", () => {
     expect(agents[0].id).toBe("a3");
   });
 
+  test("synthesizes a bash node for a b* notification with no /tmp registry entry", () => {
+    // Historical session: the /tmp bash registry is gone (bashTasks empty) but the
+    // parent jsonl still carries the <task-notification> for the background bash.
+    const g = buildAgentGraph({
+      sessionId: "s1",
+      subagents: [],
+      bashTasks: [], // registry gone
+      notifications: new Map([
+        ["b1", { taskId: "b1", toolUseId: null, status: "completed", summary: null, result: null, usage: null }],
+      ]),
+      runs: [],
+      liveSessionIds: new Set(["s1"]),
+    });
+    const bash = g.nodes.find((n) => n.id === "b1");
+    expect(bash?.kind).toBe("bash");
+    expect(bash?.status).toBe("completed");
+  });
+
+  test("does NOT duplicate a bash node already present from the /tmp registry", () => {
+    const g = buildAgentGraph({
+      sessionId: "s1",
+      subagents: [],
+      bashTasks: [{ taskId: "b1", mtimeMs: 5, byteSize: 10 }],
+      notifications: new Map([
+        ["b1", { taskId: "b1", toolUseId: null, status: "killed", summary: null, result: null, usage: null }],
+      ]),
+      runs: [],
+      liveSessionIds: new Set(["s1"]),
+    });
+    const bashNodes = g.nodes.filter((n) => n.id === "b1");
+    expect(bashNodes.length).toBe(1);
+    // The registry node still gets the notification status applied.
+    expect(bashNodes[0].status).toBe("killed");
+  });
+
+  test("does NOT synthesize a node for a non-bash (a*) notification", () => {
+    const g = buildAgentGraph({
+      sessionId: "s1",
+      subagents: [],
+      bashTasks: [],
+      notifications: new Map([
+        ["a9999999999999999", { taskId: "a9999999999999999", toolUseId: null, status: "completed", summary: null, result: null, usage: null }],
+      ]),
+      runs: [],
+      liveSessionIds: new Set(["s1"]),
+    });
+    expect(g.nodes.some((n) => n.id === "a9999999999999999")).toBe(false);
+  });
+
   test("dead session downgrades running→interrupted", () => {
     const g = buildAgentGraph({
       sessionId: "s1",

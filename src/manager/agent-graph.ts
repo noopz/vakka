@@ -197,6 +197,33 @@ export function buildAgentGraph(input: GraphInput): AgentGraph {
       summary: null,
     });
   }
+  // Historical background-bash synthesis: a session whose /tmp registry is gone
+  // has no bashTasks, but the parent jsonl's <task-notification> blocks still
+  // name its b* tasks. Synthesize a bash node (status from the notification) for
+  // every b* notification not already emitted so background bash stays visible
+  // for historical sessions.
+  const existingIds = new Set(nodes.map((n) => n.id));
+  for (const [taskId, notif] of input.notifications) {
+    if (!taskId.startsWith("b") || existingIds.has(taskId)) continue;
+    existingIds.add(taskId);
+    nodes.push({
+      id: taskId,
+      kind: "bash",
+      parentId: input.sessionId,
+      runId: null,
+      title: taskId,
+      status: notif.status as NodeStatus,
+      agentType: null,
+      model: null,
+      tokens: null,
+      toolUses: null,
+      startedAt: null,
+      durationMs: null,
+      lastActivityMs: null,
+      phaseIndex: null,
+      summary: null,
+    });
+  }
   const runs: AgentGraphRun[] = input.runs.map((r) => {
     const phases = r.snapshot?.phases?.length ? r.snapshot.phases : (r.plan ?? []);
     // Apply exact per-agent data from the snapshot (post-hoc, authoritative).
