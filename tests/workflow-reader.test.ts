@@ -2,7 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readWorkflowPlan, readWorkflowJournal } from "../src/manager/workflow-reader.js";
+import {
+  readWorkflowPlan,
+  readWorkflowJournal,
+  readWorkflowSnapshot,
+} from "../src/manager/workflow-reader.js";
 
 const KEY = "-Users-test-proj";
 const SESSION = "aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa";
@@ -71,5 +75,45 @@ describe("readWorkflowJournal", () => {
     const j = readWorkflowJournal(SESSION, KEY, "wf_nope-001", { projectsRoot: "/no/such" });
     expect(j.started.size).toBe(0);
     expect(j.finished.size).toBe(0);
+  });
+});
+
+describe("readWorkflowSnapshot (post-hoc wf.json)", () => {
+  test("returns phases + workflow_agent entries only; null when absent", () => {
+    const rootDir = mkdtempSync(join(tmpdir(), "vakka-wfs-"));
+    const wf = join(rootDir, KEY, SESSION, "workflows");
+    mkdirSync(wf, { recursive: true });
+    writeFileSync(
+      join(wf, `${RUN}.json`),
+      JSON.stringify({
+        status: "completed",
+        phases: [
+          { title: "Sweep", detail: "d" },
+          { title: "Verify", detail: "d" },
+        ],
+        workflowProgress: [
+          { type: "workflow_phase", index: 0, title: "Sweep" },
+          {
+            type: "workflow_agent",
+            agentId: "a1",
+            phaseIndex: 0,
+            model: "opus",
+            state: "done",
+            tokens: 100,
+            toolCalls: 3,
+            durationMs: 900,
+            label: "sweep:bugs",
+          },
+          { type: "workflow_log", message: "noise" },
+        ],
+      }),
+    );
+    const snap = readWorkflowSnapshot(SESSION, KEY, RUN, { projectsRoot: rootDir })!;
+    expect(snap.status).toBe("completed");
+    expect(snap.phases).toHaveLength(2);
+    expect(snap.agents).toHaveLength(1);
+    expect(snap.agents[0].agentId).toBe("a1");
+    expect(snap.agents[0].phaseIndex).toBe(0);
+    rmSync(rootDir, { recursive: true, force: true });
   });
 });

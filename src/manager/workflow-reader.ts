@@ -10,6 +10,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { WorkflowPhase } from "../shared/agent-graph-types.js";
 import { parseJsonLines } from "../shared/jsonl.js";
+import { readWfJsonCached } from "./wf-json-cache.js";
 
 interface Opts {
   projectsRoot?: string;
@@ -148,6 +149,57 @@ export function readWorkflowJournal(
     else if (r.type === "result") finished.add(r.agentId);
   }
   return { started, finished };
+}
+
+export interface WorkflowAgentRow {
+  agentId: string;
+  phaseIndex: number | null;
+  model: string | null;
+  state: string | null;
+  tokens: number | null;
+  toolCalls: number | null;
+  durationMs: number | null;
+  label: string | null;
+}
+export interface WorkflowSnapshot {
+  status: string | null;
+  phases: WorkflowPhase[];
+  agents: WorkflowAgentRow[];
+}
+
+// Post-hoc read of workflows/<runId>.json (keep-last-good cached). Pulls only the
+// workflow_agent rows out of workflowProgress and the phases array; degrades to
+// null when the file is absent.
+export function readWorkflowSnapshot(
+  session: string,
+  key: string,
+  runId: string,
+  o: Opts = {},
+): WorkflowSnapshot | null {
+  const path = join(root(o), key, session, "workflows", `${runId}.json`);
+  const raw = readWfJsonCached<any>(path);
+  if (!raw) return null;
+  const progress: any[] = Array.isArray(raw.workflowProgress) ? raw.workflowProgress : [];
+  const agents: WorkflowAgentRow[] = progress
+    .filter((e) => e?.type === "workflow_agent" && typeof e.agentId === "string")
+    .map((e) => ({
+      agentId: e.agentId,
+      phaseIndex: typeof e.phaseIndex === "number" ? e.phaseIndex : null,
+      model: typeof e.model === "string" ? e.model : null,
+      state: typeof e.state === "string" ? e.state : null,
+      tokens: typeof e.tokens === "number" ? e.tokens : null,
+      toolCalls: typeof e.toolCalls === "number" ? e.toolCalls : null,
+      durationMs: typeof e.durationMs === "number" ? e.durationMs : null,
+      label: typeof e.label === "string" ? e.label : null,
+    }));
+  const phases: WorkflowPhase[] = Array.isArray(raw.phases)
+    ? raw.phases.map((p: any, i: number) => ({
+        index: i,
+        title: String(p?.title ?? `Phase ${i + 1}`),
+        detail: String(p?.detail ?? ""),
+      }))
+    : [];
+  return { status: typeof raw.status === "string" ? raw.status : null, phases, agents };
 }
 
 // Extract a single/double/backtick-quoted string value for `field` in an object literal.
