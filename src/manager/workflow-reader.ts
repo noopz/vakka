@@ -9,6 +9,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { WorkflowPhase } from "../shared/agent-graph-types.js";
+import { parseJsonLines } from "../shared/jsonl.js";
 
 interface Opts {
   projectsRoot?: string;
@@ -115,6 +116,38 @@ function splitTopLevelObjects(body: string): string[] {
     }
   }
   return out;
+}
+
+export interface JournalState {
+  started: Set<string>;
+  finished: Set<string>;
+}
+
+// Tail the live workflow journal, folding started/result lines into per-agent
+// sets. Degrades to empty sets on a missing/unreadable file (no throw).
+export function readWorkflowJournal(
+  session: string,
+  key: string,
+  runId: string,
+  o: Opts = {},
+): JournalState {
+  const started = new Set<string>();
+  const finished = new Set<string>();
+  let text: string;
+  try {
+    text = readFileSync(
+      join(root(o), key, session, "subagents", "workflows", runId, "journal.jsonl"),
+      "utf8",
+    );
+  } catch {
+    return { started, finished };
+  }
+  for (const r of parseJsonLines(text) as Array<{ type?: string; agentId?: string }>) {
+    if (!r?.agentId) continue;
+    if (r.type === "started") started.add(r.agentId);
+    else if (r.type === "result") finished.add(r.agentId);
+  }
+  return { started, finished };
 }
 
 // Extract a single/double/backtick-quoted string value for `field` in an object literal.

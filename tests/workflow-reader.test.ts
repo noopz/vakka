@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readWorkflowPlan } from "../src/manager/workflow-reader.js";
+import { readWorkflowPlan, readWorkflowJournal } from "../src/manager/workflow-reader.js";
 
 const KEY = "-Users-test-proj";
 const SESSION = "aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa";
@@ -43,5 +43,33 @@ describe("readWorkflowPlan", () => {
     expect(readWorkflowPlan(SESSION, KEY, RUN, { projectsRoot: root })).toBeNull();
     expect(readWorkflowPlan(SESSION, KEY, "wf_nope-001", { projectsRoot: root })).toBeNull();
     rmSync(root, { recursive: true, force: true });
+  });
+});
+
+describe("readWorkflowJournal", () => {
+  test("folds started/result lines into per-agent state", () => {
+    const rootDir = mkdtempSync(join(tmpdir(), "vakka-wfj-"));
+    const run = join(rootDir, KEY, SESSION, "subagents", "workflows", RUN);
+    mkdirSync(run, { recursive: true });
+    const lines =
+      [
+        { type: "started", key: "v2:aaa", agentId: "a0000000000000001" },
+        { type: "started", key: "v2:bbb", agentId: "a0000000000000002" },
+        { type: "result", key: "v2:aaa", agentId: "a0000000000000001", result: { ok: 1 } },
+      ]
+        .map((r) => JSON.stringify(r))
+        .join("\n") + "\n";
+    writeFileSync(join(run, "journal.jsonl"), lines);
+    const j = readWorkflowJournal(SESSION, KEY, RUN, { projectsRoot: rootDir });
+    expect(j.started.size).toBe(2);
+    expect(j.finished.has("a0000000000000001")).toBe(true);
+    expect(j.finished.has("a0000000000000002")).toBe(false);
+    rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  test("missing journal → empty sets, no throw", () => {
+    const j = readWorkflowJournal(SESSION, KEY, "wf_nope-001", { projectsRoot: "/no/such" });
+    expect(j.started.size).toBe(0);
+    expect(j.finished.size).toBe(0);
   });
 });
