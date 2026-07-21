@@ -26,7 +26,9 @@ import {
   fetchBashTaskOutput,
   interruptSession,
   killSession,
+  requestStopTask,
 } from "../services/api.js";
+import { statusClass } from "./agent-status.js";
 import { buildToolInputMap } from "../utils/tool-pairing.js";
 import type { AgentGraphNode } from "../../shared/agent-graph-types.js";
 import type { NormalizedMessage } from "../../shared/message-types.js";
@@ -190,6 +192,11 @@ export function AgentInspector({
   const tokens = fmtTokens(node.tokens);
   const elapsed = fmtElapsed(node.durationMs);
   const isSession = node.kind === "session";
+  const isBash = node.kind === "bash";
+  // A finished node has no work left to stop, so the button is inert there.
+  const terminal = ["done", "failed", "interrupted", "stale"].includes(
+    statusClass(node.status),
+  );
 
   const runControl = (
     label: string,
@@ -204,6 +211,25 @@ export function AgentInspector({
       })
       .catch(() => {
         acted.value = `${label} failed`;
+      })
+      .finally(() => {
+        busy.value = false;
+      });
+  };
+
+  // Best-effort, model-mediated stop for a background bash task. We deliver an
+  // instruction the agent MAY honor via its TaskStop tool — we never claim the
+  // task actually stopped. node.id is the task id the graph is keyed on.
+  const requestStop = () => {
+    if (busy.value) return;
+    busy.value = true;
+    acted.value = null;
+    requestStopTask(sdkId, node.id)
+      .then(() => {
+        acted.value = "requested — the agent may stop it";
+      })
+      .catch(() => {
+        acted.value = "request failed to send";
       })
       .finally(() => {
         busy.value = false;
@@ -254,6 +280,24 @@ export function AgentInspector({
           >
             Kill
           </Clickable>
+          {acted.value && (
+            <span class="agent-insp-acted">{acted.value}</span>
+          )}
+        </div>
+      ) : isBash ? (
+        <div class="agent-insp-controls">
+          <Clickable
+            as="button"
+            class="btn btn-danger btn-small"
+            disabled={busy.value || terminal}
+            title="Best-effort — asks the agent to stop this task via its TaskStop tool. It may not comply."
+            onClick={requestStop}
+          >
+            Request stop (best-effort)
+          </Clickable>
+          {terminal && (
+            <span class="agent-insp-acted">task finished — nothing to stop</span>
+          )}
           {acted.value && (
             <span class="agent-insp-acted">{acted.value}</span>
           )}
