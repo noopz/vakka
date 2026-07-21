@@ -8,27 +8,9 @@
 import type {
   AgentGraph,
   AgentGraphNode,
-  NodeStatus,
 } from "../../shared/agent-graph-types.js";
+import { formatElapsed, formatTokens, statusClass } from "./agent-status.js";
 import { Clickable } from "./clickable.js";
-
-// Map the wire status to a css class shared by the dot + elapsed bar. Keeps the
-// palette honest: failed/killed read red, interrupted/stale read amber-outline,
-// queued/unknown read faint. Mirrors the /tmp mock's `.dot.*` / `.ebar.*`.
-const STATUS_CLASS: Record<NodeStatus, string> = {
-  running: "running",
-  completed: "done",
-  failed: "failed",
-  killed: "failed",
-  interrupted: "interrupted",
-  stale: "stale",
-  queued: "queued",
-  unknown: "queued",
-};
-
-function statusClass(status: NodeStatus): string {
-  return STATUS_CLASS[status] ?? "queued";
-}
 
 /** Direct children of `parentId`, in server order (roots when parentId=null). */
 export function childrenOf(
@@ -65,19 +47,6 @@ export function buildTreeOrder(graph: AgentGraph): TreeRow[] {
     rows.push({ node, depth: 0 });
   }
   return rows;
-}
-
-function formatTokens(tokens: number | null): string {
-  if (tokens == null) return "—";
-  return `${(tokens / 1000).toFixed(1)}k`;
-}
-
-function formatElapsed(durationMs: number | null): string {
-  if (durationMs == null) return "—";
-  const total = Math.max(0, Math.round(durationMs / 1000));
-  const m = Math.floor(total / 60);
-  const s = total % 60;
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
 function barPct(durationMs: number | null, maxMs: number): number {
