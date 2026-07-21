@@ -10,8 +10,9 @@ import type {
 import type { BashTask, SubagentSummary, TaskNotification } from "../shared/background-task-types.js";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { readJsonlRecordsCached } from "./jsonl-cache.js";
 import { listSubagents } from "./subagent-reader.js";
-import { discoverTasksDir, listBashTasks } from "./task-registry.js";
+import { discoverTasksDir, listBashTasks, parseTaskNotifications } from "./task-registry.js";
 import type { JournalEvent, JournalState, WorkflowSnapshot } from "./workflow-reader.js";
 import { readWorkflowJournal, readWorkflowPlan, readWorkflowSnapshot } from "./workflow-reader.js";
 
@@ -222,8 +223,9 @@ export function buildAgentGraph(input: GraphInput): AgentGraph {
 
 // Cold-build: read a session's on-disk artifacts and compose the AgentGraph.
 // Every reader degrades gracefully on missing/partial files. Parent-jsonl
-// <task-notification> parsing is deferred to P1b (statuses derive from
-// subagent + live signals here), so `notifications` is intentionally empty.
+// <task-notification> blocks carry authoritative task statuses (bash tasks
+// have no on-disk terminal signal otherwise), so read + parse them here and
+// feed them into buildAgentGraph.
 export async function readAgentGraph(
   sessionId: string,
   projectKey: string,
@@ -247,11 +249,22 @@ export async function readAgentGraph(
   } catch {
     /* no registry */
   }
+  // Parent-jsonl <task-notification> blocks are the authoritative status source
+  // (esp. for bash tasks, which have no other on-disk terminal signal). Degrade
+  // to an empty map on any read/parse error.
+  let notifications = new Map<string, TaskNotification>();
+  try {
+    const parentPath = join(root, projectKey, `${sessionId}.jsonl`);
+    const records = readJsonlRecordsCached(parentPath) ?? [];
+    notifications = parseTaskNotifications(records);
+  } catch {
+    /* no notifications */
+  }
   return buildAgentGraph({
     sessionId,
     subagents,
     bashTasks,
-    notifications: new Map(),
+    notifications,
     runs,
     liveSessionIds: opts.liveSessionIds,
   });
