@@ -31,5 +31,7 @@ export function useNav() {
       loc.route(`/rc/${encodeURIComponent(cseId)}`, replace),
     goCli: (sdkId: string, replace?: boolean) =>
       loc.route(`/cli/${encodeURIComponent(sdkId)}`, replace),
+    goAgents: (sdkId: string, replace?: boolean) =>
+      loc.route(`/agents/${encodeURIComponent(sdkId)}`, replace),
   };
 }

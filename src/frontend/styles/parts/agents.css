@@ -1,0 +1,336 @@
+/* Agents/Swarm view — the /agents/:sdkId route. Dense, failure-first tree +
+   a two-pane shell (tree · inspector). Mirrors /tmp/vakka-agents-mock.html
+   scene 1; consumes the shared tokens (no new colors). */
+
+.agents-route {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* ---- header / run summary ---- */
+.agents-header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.agents-ctx {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+.agents-title {
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.agents-project {
+  color: var(--fg-1);
+  font-size: 12px;
+}
+.agents-sdk {
+  color: var(--fg-3);
+  font-size: 11px;
+}
+.agents-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  font-size: 11px;
+}
+.agents-runstate {
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  color: var(--fg-1);
+  background: var(--bg-3);
+  text-transform: lowercase;
+}
+.agents-runstate.running {
+  color: var(--amber);
+  background: var(--amber-dim);
+}
+.agents-runstate.completed {
+  color: var(--running);
+  background: var(--success-bg);
+}
+.agents-runstate.failed,
+.agents-runstate.killed {
+  color: var(--danger);
+  background: var(--error-bg);
+}
+.agents-count {
+  color: var(--fg-2);
+}
+.agents-count.running {
+  color: var(--amber);
+}
+.agents-count.failed {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+/* ---- two-pane body ---- */
+.agents-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.agents-main {
+  flex: 1;
+  min-width: 0;
+  padding: 16px;
+  overflow: auto;
+}
+.agents-inspector {
+  width: 360px;
+  flex: none;
+  border-left: 1px solid var(--border);
+  padding: 16px;
+  overflow: auto;
+  background: var(--bg-1);
+}
+.agents-empty {
+  color: var(--fg-2);
+  font-size: 13px;
+  padding: 24px 4px;
+}
+
+/* ---- inspector stub (Task 3 replaces) ---- */
+.agents-inspector-empty {
+  color: var(--fg-3);
+  font-size: 12px;
+}
+.agents-inspector-title {
+  color: var(--fg-0);
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.agents-inspector-meta {
+  color: var(--fg-2);
+  font-size: 12px;
+  margin-bottom: 12px;
+}
+.agents-inspector-note {
+  color: var(--fg-3);
+  font-size: 11px;
+}
+
+/* ---- primary tree ---- */
+.agent-tree-wrap {
+  min-width: 0;
+}
+.agent-tree {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  overflow: hidden;
+  background: var(--bg-2);
+}
+.agent-tree-head,
+.agent-row {
+  display: grid;
+  grid-template-columns:
+    28px 84px minmax(0, 1fr) 66px 66px 46px 60px 82px 110px;
+  gap: 0 12px;
+  align-items: center;
+  padding: 0 14px;
+}
+.agent-tree-head {
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--fg-3);
+  padding-top: 9px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-2);
+}
+.agent-tree-head .ta-r {
+  text-align: right;
+}
+.agent-row {
+  padding-top: 9px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-2);
+  cursor: pointer;
+  transition: background 0.1s;
+  text-align: left;
+  width: 100%;
+}
+.agent-row:last-child {
+  border-bottom: none;
+}
+.agent-row:hover {
+  background: var(--bg-3);
+}
+.agent-row.selected {
+  background: var(--bg-3);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.agent-row.failed-row {
+  background: rgba(247, 118, 142, 0.045);
+}
+.agent-row.failed-row:hover {
+  background: rgba(247, 118, 142, 0.08);
+}
+
+/* status dot */
+.agent-dcell {
+  display: flex;
+  justify-content: center;
+}
+.agent-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  display: inline-block;
+}
+.agent-dot.running {
+  background: var(--amber);
+  animation: agent-pulse 2.2s ease-in-out infinite;
+}
+.agent-dot.done {
+  background: var(--running);
+}
+.agent-dot.failed {
+  background: var(--danger);
+}
+.agent-dot.stale,
+.agent-dot.interrupted {
+  background: transparent;
+  border: 1.5px solid var(--amber-edge);
+}
+.agent-dot.queued {
+  background: var(--fg-3);
+}
+@keyframes agent-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* Equal specificity + later source order overrides the pulse without
+     needing !important. */
+  .agent-dot.running {
+    animation: none;
+  }
+}
+
+/* kind pill */
+.agent-kind {
+  display: inline-block;
+  justify-self: start;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  text-transform: lowercase;
+  white-space: nowrap;
+  color: var(--fg-1);
+  background: var(--bg-3);
+}
+.agent-kind.agent {
+  color: var(--blue);
+  background: var(--blue-dim);
+}
+.agent-kind.bash {
+  color: var(--cli);
+  background: var(--cli-dim);
+}
+.agent-kind.workflow {
+  color: var(--accent);
+  background: var(--accent-dim);
+}
+.agent-kind.session {
+  color: var(--fg-1);
+  background: var(--bg-3);
+}
+
+.agent-title {
+  color: var(--fg-0);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.agent-title .agent-indent {
+  color: var(--fg-3);
+  margin-right: 2px;
+}
+.agent-model {
+  color: var(--fg-2);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-metric {
+  color: var(--fg-1);
+  font-size: 11px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.agent-metric.dim {
+  color: var(--fg-2);
+}
+.agent-status {
+  color: var(--fg-2);
+  font-size: 11px;
+  text-transform: lowercase;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* elapsed bar */
+.agent-bar {
+  display: flex;
+  align-items: center;
+}
+.agent-ebar {
+  width: 100%;
+  height: 3px;
+  background: var(--bg-0);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.agent-ebar > i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+}
+.agent-ebar.running > i {
+  background: rgba(245, 185, 66, 0.55);
+}
+.agent-ebar.done > i {
+  background: rgba(95, 217, 122, 0.4);
+}
+.agent-ebar.failed > i {
+  background: rgba(247, 118, 142, 0.55);
+}
+.agent-ebar.stale > i,
+.agent-ebar.interrupted > i {
+  background: rgba(245, 185, 66, 0.25);
+}
+.agent-ebar.queued > i {
+  background: var(--fg-3);
+}
+
+.agent-tree-note {
+  font-size: 11px;
+  color: var(--fg-3);
+  padding: 10px 2px 0;
+}
+.agent-tree-note .fdot {
+  color: var(--danger);
+}
