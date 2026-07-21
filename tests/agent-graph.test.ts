@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { buildAgentGraph, buildAgentGraphSummary, computeCurrentPhase } from "../src/manager/agent-graph.js";
+import {
+  buildAgentGraph,
+  buildAgentGraphSummary,
+  computeCurrentPhase,
+  computePhaseState,
+} from "../src/manager/agent-graph.js";
 import type { AgentGraph } from "../src/shared/agent-graph-types.js";
 import type { SubagentSummary } from "../src/shared/background-task-types.js";
 import type { JournalEvent } from "../src/manager/workflow-reader.js";
@@ -61,6 +66,37 @@ describe("computeCurrentPhase (monotonic pointer, ordered replay)", () => {
 
   test("empty journal → pointer 0", () => {
     expect(computeCurrentPhase([], 3)).toBe(0);
+  });
+});
+
+describe("computePhaseState (pointer + re-entry iterations)", () => {
+  test("its currentPhaseIndex matches computeCurrentPhase", () => {
+    const ev = [start("a1"), start("a2"), result("a1"), result("a2"), start("a3")];
+    expect(computePhaseState(ev, 3).currentPhaseIndex).toBe(computeCurrentPhase(ev, 3));
+  });
+
+  test("no re-entry: fewer/equal drained bursts than phaseCount → empty iterations", () => {
+    const ev = [
+      start("a1"), result("a1"), // phase 0 drains
+      start("a2"), result("a2"), // → phase 1
+    ];
+    expect(computePhaseState(ev, 3)).toEqual({ currentPhaseIndex: 1, iterations: {} });
+  });
+
+  test("MORE drained bursts than phaseCount → the saturated phase records a re-entry", () => {
+    // 4 drained bursts, phaseCount 3: phases 0,1,2 entered once, then the 4th
+    // burst can't advance past the cap → phase 2 is entered a 2nd time.
+    const ev = [
+      start("a1"), result("a1"), // → phase 0 (entered 1×)
+      start("a2"), result("a2"), // → phase 1
+      start("a3"), result("a3"), // → phase 2
+      start("a4"), result("a4"), // capped → phase 2 re-entered
+    ];
+    expect(computePhaseState(ev, 3)).toEqual({ currentPhaseIndex: 2, iterations: { 2: 2 } });
+  });
+
+  test("no plan (phaseCount 0) → null pointer, empty iterations", () => {
+    expect(computePhaseState([start("a1")], 0)).toEqual({ currentPhaseIndex: null, iterations: {} });
   });
 });
 

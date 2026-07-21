@@ -37,16 +37,40 @@ export interface GraphInput {
 // moves backward and is capped at phaseCount-1. Returns null when there's no
 // plan (phaseCount 0) — honest "unknown" rather than a fake 0.
 export function computeCurrentPhase(events: JournalEvent[], phaseCount: number): number | null {
-  if (phaseCount <= 0) return null;
+  return computePhaseState(events, phaseCount).currentPhaseIndex;
+}
+
+// Re-entry ("round-N") detection over the same ordered replay as the monotonic
+// pointer (spec §3/§5). Each drained burst enters a phase: the first burst is
+// phase 0, and every subsequent drained-then-started burst advances the pointer
+// by one (capped at phaseCount-1). When a workflow loops back and re-runs a
+// phase, more drained bursts occur than there are phases, so the pointer sits at
+// the cap and that phase gets *entered* again. `iterations` records every phase
+// entered more than once, value = the total number of times it was entered
+// (2 = "round 2"). Only re-entered phases appear — a linear run yields `{}`.
+export interface PhaseState {
+  currentPhaseIndex: number | null;
+  iterations: Record<number, number>;
+}
+
+export function computePhaseState(events: JournalEvent[], phaseCount: number): PhaseState {
+  if (phaseCount <= 0) return { currentPhaseIndex: null, iterations: {} };
   let ptr = 0;
   let pending = 0;
   let sawStarted = false;
   let drained = false; // a prior burst has fully resolved → next started advances
+  const entries: Record<number, number> = {}; // phaseIndex → times entered
+  const enter = (idx: number): void => {
+    entries[idx] = (entries[idx] ?? 0) + 1;
+  };
   for (const e of events) {
     if (e.type === "started") {
       if (pending === 0 && sawStarted && drained) {
         ptr = Math.min(ptr + 1, phaseCount - 1);
         drained = false;
+        enter(ptr); // advanced (or re-entered the capped phase)
+      } else if (!sawStarted) {
+        enter(ptr); // the very first burst enters phase 0
       }
       pending++;
       sawStarted = true;
@@ -56,7 +80,11 @@ export function computeCurrentPhase(events: JournalEvent[], phaseCount: number):
       if (pending === 0 && sawStarted) drained = true;
     }
   }
-  return ptr;
+  const iterations: Record<number, number> = {};
+  for (const [idx, count] of Object.entries(entries)) {
+    if (count > 1) iterations[Number(idx)] = count;
+  }
+  return { currentPhaseIndex: ptr, iterations };
 }
 
 function subStatus(s: SubagentSummary, live: boolean, notif?: TaskNotification): NodeStatus {
@@ -186,6 +214,9 @@ export function buildAgentGraph(input: GraphInput): AgentGraph {
       }
     }
     const status: NodeStatus = (r.snapshot?.status as NodeStatus) ?? (live ? "running" : "unknown");
+    // Live pointer + re-entry iterations come from the ordered journal; a
+    // post-hoc snapshot supersedes the live pointer (currentPhaseIndex null).
+    const phaseState = r.snapshot ? null : computePhaseState(r.journal.events, phases.length);
     // Emit a workflow GROUP node so its agents' parentId (= runId) resolves to a
     // real node (spec §4/§5: runs render as group nodes; parentId is the only edge).
     nodes.push({
@@ -209,8 +240,8 @@ export function buildAgentGraph(input: GraphInput): AgentGraph {
       runId: r.runId,
       status,
       phases,
-      currentPhaseIndex: r.snapshot ? null : computeCurrentPhase(r.journal.events, phases.length),
-      iterations: {},
+      currentPhaseIndex: phaseState ? phaseState.currentPhaseIndex : null,
+      iterations: phaseState ? phaseState.iterations : {},
     };
   });
   // failure-first, then stable by startedAt (agents only; session stays first)
