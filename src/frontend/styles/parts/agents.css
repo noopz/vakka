@@ -36,12 +36,43 @@
   color: var(--fg-3);
   font-size: 11px;
 }
+.agents-header-right {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-left: auto;
+}
 .agents-summary {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-left: auto;
   font-size: 11px;
+}
+/* Tree | Swarm segmented toggle */
+.agents-toggle {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+}
+.agents-toggle-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--fg-2);
+  font: inherit;
+  font-size: 11px;
+  padding: 3px 12px;
+  cursor: pointer;
+}
+.agents-toggle-btn:hover {
+  color: var(--fg-1);
+  background: var(--bg-3);
+}
+.agents-toggle-btn.active {
+  color: var(--fg-0);
+  background: var(--bg-3);
+  font-weight: 600;
 }
 .agents-runstate {
   padding: 2px 8px;

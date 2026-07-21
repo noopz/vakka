@@ -14,6 +14,7 @@ import type { AgentGraphNode } from "../../shared/agent-graph-types.js";
 import { useAgentGraph } from "../hooks/use-agent-graph.js";
 import { AgentTree } from "../components/agent-tree.js";
 import { AgentInspector } from "../components/agent-inspector.js";
+import { SwarmView } from "../components/swarm-view.js";
 import {
   currentSessionId,
   sessions,
@@ -45,6 +46,11 @@ export function AgentsRoute({ sdkId }: { sdkId: string }) {
   }
 
   const selected = useSignal<AgentGraphNode | null>(null);
+  // View mode for the two-pane shell. Seeded null and set once when the graph
+  // first loads (see the effect keyed on sessionId below): "swarm" when the run
+  // exists, else "tree". After that the user's manual toggle wins — the effect
+  // only reseeds when the session itself changes.
+  const mode = useSignal<"swarm" | "tree" | null>(null);
   // Async-fetched projectPath, used only when the sync sources don't know the
   // id. Mirrors CliRoute's cwd-sweep resolution.
   const fetched = useSignal<string | null>(null);
@@ -93,6 +99,15 @@ export function AgentsRoute({ sdkId }: { sdkId: string }) {
 
   const graph = useAgentGraph(sdkId, projectPath);
 
+  // Seed the default mode exactly once per session, the first time a graph with
+  // a sessionId resolves. Keyed on sessionId so live-tail updates (same id)
+  // never clobber a manual toggle; only navigating to another session reseeds.
+  useEffect(() => {
+    const g = graph.value;
+    if (!g?.sessionId) return;
+    mode.value = g.runs.length > 0 ? "swarm" : "tree";
+  }, [graph.value?.sessionId]);
+
   useEffect(
     () => () => {
       currentSessionId.value = null;
@@ -109,6 +124,10 @@ export function AgentsRoute({ sdkId }: { sdkId: string }) {
     g?.nodes.filter((n) => n.status === "failed" || n.status === "killed")
       .length ?? 0;
   const total = g?.nodes.length ?? 0;
+  const hasRun = (g?.runs.length ?? 0) > 0;
+  // Effective mode: the seeded/toggled value, or (pre-seed / no-run) the same
+  // default the effect will settle on, so the first paint matches.
+  const effMode = mode.value ?? (hasRun ? "swarm" : "tree");
 
   return (
     <div class="agents-route">
@@ -119,19 +138,45 @@ export function AgentsRoute({ sdkId }: { sdkId: string }) {
           <span class="agents-sdk">{sdkId.slice(0, 8)}</span>
         </div>
         {g && (
-          <div class="agents-summary">
-            {runStatus && (
-              <span class={`agents-runstate ${run?.status ?? "session"}`}>
-                {runStatus}
-              </span>
+          <div class="agents-header-right">
+            {hasRun && (
+              <div class="agents-toggle">
+                <button
+                  type="button"
+                  class={`agents-toggle-btn${effMode === "tree" ? " active" : ""}`}
+                  aria-pressed={effMode === "tree"}
+                  onClick={() => {
+                    mode.value = "tree";
+                  }}
+                >
+                  Tree
+                </button>
+                <button
+                  type="button"
+                  class={`agents-toggle-btn${effMode === "swarm" ? " active" : ""}`}
+                  aria-pressed={effMode === "swarm"}
+                  onClick={() => {
+                    mode.value = "swarm";
+                  }}
+                >
+                  Swarm
+                </button>
+              </div>
             )}
-            <span class="agents-count">{total} nodes</span>
-            {running > 0 && (
-              <span class="agents-count running">{running} running</span>
-            )}
-            {failed > 0 && (
-              <span class="agents-count failed">{failed} failed</span>
-            )}
+            <div class="agents-summary">
+              {runStatus && (
+                <span class={`agents-runstate ${run?.status ?? "session"}`}>
+                  {runStatus}
+                </span>
+              )}
+              <span class="agents-count">{total} nodes</span>
+              {running > 0 && (
+                <span class="agents-count running">{running} running</span>
+              )}
+              {failed > 0 && (
+                <span class="agents-count failed">{failed} failed</span>
+              )}
+            </div>
           </div>
         )}
       </header>
@@ -139,7 +184,16 @@ export function AgentsRoute({ sdkId }: { sdkId: string }) {
       <div class="agents-body">
         <section class="agents-main">
           {g ? (
-            g.nodes.length > 0 ? (
+            effMode === "swarm" && hasRun ? (
+              <SwarmView
+                graph={g}
+                runId={g.runs[0].runId}
+                selectedId={selected.value?.id ?? null}
+                onSelect={(n) => {
+                  selected.value = n;
+                }}
+              />
+            ) : g.nodes.length > 0 ? (
               <AgentTree
                 graph={g}
                 selectedId={selected.value?.id ?? null}
