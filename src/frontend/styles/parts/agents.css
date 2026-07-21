@@ -334,3 +334,109 @@
 .agent-tree-note .fdot {
   color: var(--danger);
 }
+
+/* ---- inspector (Task 3) ---- */
+.agent-insp {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.agent-insp-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.agent-insp-titlerow {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.agent-insp-title {
+  color: var(--fg-0);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.agent-insp-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.agent-insp-tag {
+  font-size: 11px;
+  color: var(--fg-2);
+  background: var(--bg-3);
+  border-radius: var(--radius-pill);
+  padding: 1px 8px;
+}
+.agent-insp-status {
+  font-size: 11px;
+  text-transform: lowercase;
+  color: var(--fg-2);
+}
+.agent-insp-status.running {
+  color: var(--amber);
+}
+.agent-insp-status.completed {
+  color: var(--running);
+}
+.agent-insp-status.failed,
+.agent-insp-status.killed {
+  color: var(--danger);
+}
+.agent-insp-metrics {
+  display: flex;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--fg-1);
+  font-variant-numeric: tabular-nums;
+}
+.agent-insp-stale {
+  font-size: 11px;
+  color: var(--fg-3);
+}
+.agent-insp-stale.warn {
+  color: var(--amber);
+}
+.agent-insp-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.agent-insp-acted {
+  font-size: 11px;
+  color: var(--fg-2);
+}
+.agent-insp-observe {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--fg-3);
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: 8px 10px;
+}
+.agent-insp-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.agent-insp-loading,
+.agent-insp-note {
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.agent-insp-summary {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg-1);
+  white-space: pre-wrap;
+}

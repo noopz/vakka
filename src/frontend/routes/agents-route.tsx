@@ -6,13 +6,14 @@
 // the id isn't cached yet — an agent-graph read needs both the sdkId and the
 // on-disk projectPath. `useAgentGraph` then seeds via GET + live-tails over WS.
 //
-// This task ships the failure-first tree + the two-pane shell; the inspector
-// pane is a Task-3 stub that only echoes the selected node.
+// This ships the failure-first tree + the two-pane shell; the inspector pane
+// (transcript + staleness + session-root-only controls) lives in AgentInspector.
 import { useEffect } from "preact/hooks";
 import { useSignal } from "@preact/signals";
 import type { AgentGraphNode } from "../../shared/agent-graph-types.js";
 import { useAgentGraph } from "../hooks/use-agent-graph.js";
 import { AgentTree } from "../components/agent-tree.js";
+import { AgentInspector } from "../components/agent-inspector.js";
 import {
   currentSessionId,
   sessions,
@@ -158,19 +159,13 @@ export function AgentsRoute({ sdkId }: { sdkId: string }) {
           )}
         </section>
 
-        {/* Inspector pane — Task 3 fills this in. For now it only echoes the
-            selected node so the row → select wiring is verifiable. */}
         <aside class="agents-inspector">
-          {selected.value ? (
-            <div class="agents-inspector-stub">
-              <div class="agents-inspector-title">{selected.value.title}</div>
-              <div class="agents-inspector-meta">
-                {selected.value.kind} · {selected.value.status}
-              </div>
-              <div class="agents-inspector-note">
-                Inspector coming soon (Task 3).
-              </div>
-            </div>
+          {selected.value && projectPath ? (
+            <AgentInspector
+              node={selected.value}
+              sdkId={sdkId}
+              projectPath={projectPath}
+            />
           ) : (
             <div class="agents-inspector-empty">
               Select an agent to inspect.
