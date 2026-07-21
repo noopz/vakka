@@ -49,17 +49,19 @@ function subStatus(s: SubagentSummary, live: boolean, notif?: TaskNotification):
   return live ? "running" : "interrupted";
 }
 
-// Attention-first: failures/interruptions sort to the top, then resolved work,
-// then live/pending. (completed ranks above running so a finished agent leads a
-// still-running sibling once the burst that spawned them has settled.)
+// Attention-first ordering for a LIVE monitoring view: anomalies you must act on
+// sort to the very top, then ACTIVE work (running/queued — the things worth
+// watching), then healthy completed work (which collapses), then unknown. A
+// running agent must rank ABOVE a completed sibling — the live view exists to
+// surface what's happening now, not what already finished.
 const RANK: Record<NodeStatus, number> = {
   failed: 0,
   killed: 1,
   interrupted: 2,
   stale: 3,
-  completed: 4,
-  running: 5,
-  queued: 6,
+  running: 4,
+  queued: 5,
+  completed: 6,
   unknown: 7,
 };
 
