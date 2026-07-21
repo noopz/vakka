@@ -1,5 +1,5 @@
 // Session status
-export type SessionStatus = "starting" | "running" | "waiting_permission" | "waiting_input" | "requires_action" | "completed" | "failed" | "error";
+export type SessionStatus = "starting" | "running" | "waiting_permission" | "waiting_input" | "requires_action" | "completed" | "failed" | "error" | "killed";
 
 // Session statuses where the agent is alive and the live ChatView should
 // drive the route — running, blocked on user input, or blocked on a

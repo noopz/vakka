@@ -592,7 +592,7 @@ function handleKill(commandId: string, data: Record<string, any>): void {
   if (session.pid != null) {
     killAgent(session.pid);
   }
-  updateSessionStatus(db, sessionId, "completed");
+  updateSessionStatus(db, sessionId, "killed");
 
   publishResponse(commandId, { ok: true, sessionId });
   logger.info("manager", `Killed session ${sessionId}`);
@@ -615,7 +615,7 @@ function handleRestart(commandId: string, data: Record<string, any>): void {
   if (session.pid != null) {
     killAgent(session.pid);
   }
-  updateSessionStatus(db, sessionId, "completed");
+  updateSessionStatus(db, sessionId, "killed");
 
   // Spawn a new session with the same project
   const newSessionId = crypto.randomUUID();
