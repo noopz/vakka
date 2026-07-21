@@ -1,6 +1,7 @@
 import { getAuthHeader } from "./auth.js";
 import type { NormalizedMessage } from "../../shared/message-types.js";
 import type { BackgroundTask, QueuedMessage } from "../../shared/background-task-types.js";
+import type { AgentGraph } from "../../shared/agent-graph-types.js";
 
 const BASE = "";
 
@@ -198,6 +199,12 @@ export interface BackgroundTasksResponse {
 export function fetchBackgroundTasks(sdkSessionId: string, projectPath: string) {
   return request<BackgroundTasksResponse>(
     `/api/sessions/${sdkSessionId}/background-tasks?projectPath=${encodeURIComponent(projectPath)}`,
+  );
+}
+
+export function fetchAgentGraph(sdkId: string, projectPath: string) {
+  return request<AgentGraph>(
+    `/api/sessions/${encodeURIComponent(sdkId)}/agent-graph?projectPath=${encodeURIComponent(projectPath)}`,
   );
 }
 
