@@ -8,7 +8,7 @@
 //
 // This ships the failure-first tree + the two-pane shell; the inspector pane
 // (transcript + staleness + session-root-only controls) lives in AgentInspector.
-import { useEffect } from "preact/hooks";
+import { useEffect, useRef } from "preact/hooks";
 import { useSignal } from "@preact/signals";
 import { useAgentGraph } from "../hooks/use-agent-graph.js";
 import { AgentTree } from "../components/agent-tree.js";
@@ -103,12 +103,17 @@ export function AgentsRoute({ sdkId }: { sdkId: string }) {
   const graph = useAgentGraph(sdkId, projectPath);
 
   // Seed the default mode exactly once per session, the first time a graph with
-  // a sessionId resolves. Keyed on sessionId so live-tail updates (same id)
-  // never clobber a manual toggle; only navigating to another session reseeds.
+  // a sessionId resolves. `useAgentGraph` transiently nulls the graph when
+  // projectPath identity flips, then re-resolves the SAME sessionId — without a
+  // guard that would reseed and clobber a manual Tree/Swarm choice. Track the
+  // session we've already seeded for and only reseed on a genuinely new one.
+  const seededFor = useRef<string | null>(null);
   useEffect(() => {
     const g = graph.value;
     if (!g?.sessionId) return;
+    if (g.sessionId === seededFor.current) return;
     mode.value = g.runs.length > 0 ? "swarm" : "tree";
+    seededFor.current = g.sessionId;
   }, [graph.value?.sessionId]);
 
   // Clear the selection when the session changes so navigating /agents/A →
