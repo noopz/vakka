@@ -155,20 +155,6 @@
   color: var(--fg-3);
   font-size: 12px;
 }
-.agents-inspector-title {
-  color: var(--fg-0);
-  font-weight: 600;
-  margin-bottom: 4px;
-}
-.agents-inspector-meta {
-  color: var(--fg-2);
-  font-size: 12px;
-  margin-bottom: 12px;
-}
-.agents-inspector-note {
-  color: var(--fg-3);
-  font-size: 11px;
-}
 
 /* ---- primary tree ---- */
 .agent-tree-wrap {
