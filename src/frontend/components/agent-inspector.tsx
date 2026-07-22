@@ -225,8 +225,13 @@ export function AgentInspector({
     busy.value = true;
     acted.value = null;
     requestStopTask(sdkId, node.id)
-      .then(() => {
-        acted.value = "requested — the agent may stop it";
+      .then((r) => {
+        // `delivered:false` means there was no live agent to receive the
+        // instruction (session is reconnecting/dead) — don't imply it might
+        // stop when nothing was even asked.
+        acted.value = r.delivered
+          ? "requested — the agent may stop it"
+          : "not delivered — no live agent to ask";
       })
       .catch(() => {
         acted.value = "request failed to send";
