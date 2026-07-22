@@ -10,6 +10,7 @@ import { initDatabase } from "../db/schema.js";
 import {
   createSession,
   getSession,
+  getSessionsBySdkIds,
   getProject,
   upsertProject,
   updateSessionPid,
@@ -583,7 +584,9 @@ function handleKill(commandId: string, data: Record<string, any>): void {
     return;
   }
 
-  const session = getSession(db, sessionId);
+  // Resolve BOTH id forms (DB PK from chat, sdk_session_id from the inspector)
+  // so a kill keyed on an sdk id finds the real row instead of no-oping.
+  const session = getSession(db, sessionId) ?? getSessionsBySdkIds(db, [sessionId]).get(sessionId);
   if (!session) {
     publishResponse(commandId, { ok: false, error: `Session not found: ${sessionId}` });
     return;
@@ -592,10 +595,10 @@ function handleKill(commandId: string, data: Record<string, any>): void {
   if (session.pid != null) {
     killAgent(session.pid);
   }
-  updateSessionStatus(db, sessionId, "killed");
+  updateSessionStatus(db, session.id, "killed");
 
-  publishResponse(commandId, { ok: true, sessionId });
-  logger.info("manager", `Killed session ${sessionId}`);
+  publishResponse(commandId, { ok: true, sessionId: session.id });
+  logger.info("manager", `Killed session ${session.id}`);
 }
 
 function handleRestart(commandId: string, data: Record<string, any>): void {

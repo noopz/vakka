@@ -3,7 +3,7 @@ import type { Server } from "node:http";
 import type { MqttClient } from "mqtt";
 import type { Database } from "bun:sqlite";
 import { topics, extractSessionId, extractSubtopic, systemTopics } from "../shared/mqtt.js";
-import { getChatMessages, getSession } from "../db/queries.js";
+import { getChatMessages, getSession, getSessionsBySdkIds } from "../db/queries.js";
 import { rowToNormalizedMessage } from "../manager/chat-message-projection.js";
 import { attachPublishingWatcher, detachWatcher } from "../manager/agent-graph-watcher.js";
 import { projectKeyForCwd } from "../manager/project-key.js";
@@ -436,17 +436,25 @@ function subscribeToSession(
   // watches the session. Best-effort: a missing DB row / sdk id just means no
   // live graph (the GET endpoint still cold-builds).
   try {
-    const row = getSession(db, sessionId);
-    const sdkId = row?.sdk_session_id ?? null;
-    if (row && sdkId) {
+    // The agents route subscribes with the SDK id, the chat route with the DB
+    // PK — resolve BOTH forms (mirror POST /sessions/:id/request-stop) so a
+    // subscription made with either id attaches a watcher and the live feed
+    // actually publishes.
+    const row = getSession(db, sessionId) ?? getSessionsBySdkIds(db, [sessionId]).get(sessionId);
+    if (row) {
+      // On-disk artifacts live under the sdk id; fall back to the subscribed id
+      // for sessions that never recorded a distinct sdk_session_id.
+      const sdkId = row.sdk_session_id ?? sessionId;
       const key = projectKeyForCwd(row.project_path);
+      // topicSessionId = the id the client subscribed with (keys the MQTT topic
+      // + fan-out filter; the frontend's useAgentGraph rejects a mismatched
+      // msg.sessionId, so it MUST equal what the client subscribed with);
+      // session/key = sdk id + project key for reads.
       const liveSessionIds = new Set(
         listLiveProcesses()
           .map((p) => p.sdk_session_id)
           .filter((x): x is string => !!x),
       );
-      // topicSessionId = the DB session id clients subscribe with (keys the MQTT
-      // topic + fan-out filter); session/key = sdk id + project key for reads.
       attachPublishingWatcher(mqttClient, sessionId, sdkId, key, { liveSessionIds });
       state.graphKeys.set(sessionId, { session: sdkId, key });
     }

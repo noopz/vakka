@@ -429,12 +429,18 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
 
   router.post("/sessions/:id/kill", (req, res) => {
     if (managerOfflineGuard(res)) return;
+    const id = req.params.id;
+    // The inspector keys sessions by sdk_session_id; the chat route by DB PK.
+    // Resolve BOTH forms (mirror request-stop) to the real DB id so the manager
+    // can find + kill the process instead of no-oping on an unknown sdk id.
+    const session = queries.getSessionsBySdkIds(db, [id]).get(id) ?? queries.getSession(db, id);
+    const sessionId = session?.id ?? id;
     const commandId = crypto.randomUUID();
     mqttClient.publish(
       commandTopics.kill,
-      JSON.stringify({ sessionId: req.params.id, commandId }),
+      JSON.stringify({ sessionId, commandId }),
     );
-    logger.info("api", `Kill command sent for session ${req.params.id}`);
+    logger.info("api", `Kill command sent for session ${sessionId}`);
     res.json({ ok: true, commandId });
   });
 
@@ -1202,7 +1208,12 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
   });
 
   router.post("/sessions/:id/interrupt", (req, res) => {
-    const sessionId = req.params.id;
+    const id = req.params.id;
+    // Resolve sdk id (inspector) or DB PK (chat) to the real DB id so the
+    // interrupt lands on the topic the manager actually consumes — publishing
+    // to the raw sdk id no-ops in the manager's PK-keyed interrupt handler.
+    const session = queries.getSessionsBySdkIds(db, [id]).get(id) ?? queries.getSession(db, id);
+    const sessionId = session?.id ?? id;
     const t = topics(sessionId);
     mqttClient.publish(t.interrupt, JSON.stringify({ reason: "user" }));
     logger.info("api", `Interrupt sent for session ${sessionId}`);
