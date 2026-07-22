@@ -224,6 +224,18 @@ export function handleEnvelope(
   // ── Side-effect-only subtopics ─────────────────────────────────────────
 
   if (subtopic === "status") {
+    // `killed` is a terminal, user-initiated status. After handleKill writes it,
+    // the dying wrapper/pty still publishes its own {status:"completed"} on exit,
+    // which would silently stomp the kill. Refuse to overwrite a terminal killed
+    // row (mirrors the pty exit-handler guard in pty-spawn.ts).
+    const current = getSession(db, sessionId);
+    if (current?.status === "killed" && data.status !== "killed") {
+      logger.info(
+        "mqtt-handler",
+        `[${sessionId.slice(0, 8)}] ignoring status → ${data.status} (row already terminal 'killed')`,
+      );
+      return;
+    }
     logger.info("mqtt-handler", `[${sessionId.slice(0, 8)}] status → ${data.status}${data.error ? ` (${data.error})` : ""}`);
     updateSessionStatus(db, sessionId, data.status);
     if (data.status === "completed") callbacks.onSessionComplete?.(sessionId, data);

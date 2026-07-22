@@ -382,6 +382,25 @@ describe("handleEnvelope: side-effects (no rows)", () => {
       | null;
     expect(s?.status).toBe("completed");
   });
+
+  test("a terminal 'killed' status is NOT overwritten by a later 'completed'", () => {
+    // handleKill wrote killed; the dying wrapper then publishes {status:completed}.
+    handleEnvelope(db, null, {}, SID, "status", { status: "killed" });
+    handleEnvelope(db, null, {}, SID, "status", { status: "completed" });
+    const s = db.query("SELECT status FROM sessions WHERE id = ?1").get(SID) as
+      | { status: string }
+      | null;
+    expect(s?.status).toBe("killed");
+  });
+
+  test("a re-published 'killed' after killed is a no-op (stays killed)", () => {
+    handleEnvelope(db, null, {}, SID, "status", { status: "killed" });
+    handleEnvelope(db, null, {}, SID, "status", { status: "killed" });
+    const s = db.query("SELECT status FROM sessions WHERE id = ?1").get(SID) as
+      | { status: string }
+      | null;
+    expect(s?.status).toBe("killed");
+  });
 });
 
 describe("handleEnvelope: assistant usage + model persistence", () => {

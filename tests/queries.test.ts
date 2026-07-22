@@ -148,6 +148,16 @@ describe("queries.ts — session resume", () => {
     expect(newer.resumable).toBe(false);
   });
 
+  test("getResumeCandidates includes killed sessions (still resumable)", () => {
+    createSession(db, { id: "killed", project_path: "/tmp/p", model: "opus" });
+    updateSessionStatus(db, "killed", "killed");
+    updateSessionSdkId(db, "killed", "sdk-killed");
+    const cands = getResumeCandidates(db, "/tmp/p", 10);
+    const k = cands.find((c) => c.id === "killed");
+    expect(k).toBeDefined();
+    expect(k!.resumable).toBe(true);
+  });
+
   test("getResumeCandidates respects limit", () => {
     for (let i = 0; i < 5; i++) {
       createSession(db, { id: `t${i}`, project_path: "/tmp/p", model: "opus" });

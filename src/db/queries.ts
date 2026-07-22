@@ -619,7 +619,7 @@ export function getResumeCandidates(
     .query(
       `SELECT id, status, model, cost_usd, last_activity, created_at, sdk_session_id
        FROM sessions
-       WHERE project_path = ?1 AND status IN ('completed', 'failed')
+       WHERE project_path = ?1 AND status IN ('completed', 'failed', 'killed')
        ORDER BY last_activity DESC
        LIMIT ?2`,
     )
