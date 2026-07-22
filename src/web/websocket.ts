@@ -30,6 +30,11 @@ export function isManagerOnline(): boolean {
   return lastManagerOnline.status === "up";
 }
 
+// Test seam: drive the cached manager-online state without an MQTT round-trip.
+export function _setManagerOnlineForTest(status: "up" | "down"): void {
+  lastManagerOnline = { status };
+}
+
 interface ClientState {
   subscribedSessions: Set<string>;
   mqttHandler: (topic: string, payload: Buffer) => void;

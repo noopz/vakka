@@ -200,14 +200,19 @@ export function AgentInspector({
 
   const runControl = (
     label: string,
-    fn: (id: string) => Promise<unknown>,
+    fn: (id: string) => Promise<{ delivered?: boolean }>,
   ) => {
     if (busy.value) return;
     busy.value = true;
     acted.value = null;
     fn(sdkId)
-      .then(() => {
-        acted.value = `${label} sent`;
+      .then((r) => {
+        // `delivered:false` means nothing live received the command (unknown id,
+        // or a completed/dead session) — don't flash success when nothing acted.
+        acted.value =
+          r && r.delivered === false
+            ? "not delivered — session not live"
+            : `${label} sent`;
       })
       .catch(() => {
         acted.value = `${label} failed`;

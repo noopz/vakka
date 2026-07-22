@@ -435,14 +435,22 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
     // Resolve BOTH forms (mirror request-stop) to the real DB id so the manager
     // can find + kill the process instead of no-oping on an unknown sdk id.
     const session = queries.getSessionsBySdkIds(db, [id]).get(id) ?? queries.getSession(db, id);
-    const sessionId = session?.id ?? id;
+    // Only a known session can be killed — publishing for an unresolved id just
+    // no-ops in the manager, so report `delivered:false` instead of a false ok.
+    // (Kill deliberately does NOT gate on liveness: reaping a stuck/dead-process
+    // session is the whole point, so an existing row is enough to act on.)
+    if (!session) {
+      logger.info("api", `Kill for unknown session ${id} — not delivered`);
+      res.json({ ok: true, delivered: false });
+      return;
+    }
     const commandId = crypto.randomUUID();
     mqttClient.publish(
       commandTopics.kill,
-      JSON.stringify({ sessionId, commandId }),
+      JSON.stringify({ sessionId: session.id, commandId }),
     );
-    logger.info("api", `Kill command sent for session ${sessionId}`);
-    res.json({ ok: true, commandId });
+    logger.info("api", `Kill command sent for session ${session.id}`);
+    res.json({ ok: true, commandId, delivered: true });
   });
 
   router.post("/sessions/:id/restart", (req, res) => {
@@ -1213,16 +1221,29 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
   });
 
   router.post("/sessions/:id/interrupt", (req, res) => {
+    if (managerOfflineGuard(res)) return;
     const id = req.params.id;
     // Resolve sdk id (inspector) or DB PK (chat) to the real DB id so the
     // interrupt lands on the topic the manager actually consumes — publishing
     // to the raw sdk id no-ops in the manager's PK-keyed interrupt handler.
     const session = queries.getSessionsBySdkIds(db, [id]).get(id) ?? queries.getSession(db, id);
-    const sessionId = session?.id ?? id;
-    const t = topics(sessionId);
-    mqttClient.publish(t.interrupt, JSON.stringify({ reason: "user" }));
-    logger.info("api", `Interrupt sent for session ${sessionId}`);
-    res.json({ ok: true });
+    // An interrupt only means something for a session with a live process.
+    // Mirror request-stop: report `delivered` truthfully rather than always
+    // claiming ok, so the UI can't flash "Interrupt sent" when nothing (an
+    // unknown id, or a completed/dead session) could receive it.
+    const live =
+      session != null &&
+      ["starting", "running", "waiting_permission", "waiting_input"].includes(session.status);
+    let delivered = false;
+    if (session && live) {
+      const t = topics(session.id);
+      mqttClient.publish(t.interrupt, JSON.stringify({ reason: "user" }));
+      delivered = true;
+      logger.info("api", `Interrupt sent for session ${session.id}`);
+    } else {
+      logger.info("api", `Interrupt for ${id} not delivered (no live session)`);
+    }
+    res.json({ ok: true, delivered });
   });
 
   router.post("/sessions/:id/question", (req, res) => {

@@ -229,12 +229,20 @@ export function fetchBashTaskOutput(sdkSessionId: string, taskId: string, projec
   ).then((r) => r.output);
 }
 
+// `delivered` reports whether the command reached an actionable target (a known
+// session for kill; a *live* session for interrupt) — false means nothing could
+// receive it, so the UI must not imply success.
 export function killSession(id: string) {
-  return request<any>(`/api/sessions/${id}/kill`, { method: "POST" });
+  return request<{ ok: boolean; delivered: boolean; commandId?: string }>(
+    `/api/sessions/${id}/kill`,
+    { method: "POST" },
+  );
 }
 
 export function interruptSession(id: string) {
-  return request<any>(`/api/sessions/${id}/interrupt`, { method: "POST" });
+  return request<{ ok: boolean; delivered: boolean }>(`/api/sessions/${id}/interrupt`, {
+    method: "POST",
+  });
 }
 
 export function restartSession(id: string) {
