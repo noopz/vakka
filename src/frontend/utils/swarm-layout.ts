@@ -26,7 +26,20 @@ export interface PhaseRollup {
   total: number;
 }
 
-export function phaseRollups(graph: AgentGraph, runId: string): Map<number, PhaseRollup> {
+// The effective end of an agent's interval. A live agent (running with no
+// recorded duration yet) is still accumulating wall-clock, so its interval
+// extends to `now`; otherwise it's startedAt + durationMs. Null start → null.
+function agentEnd(a: AgentGraphNode, now: number): number | null {
+  if (a.startedAt == null) return null;
+  if (a.status === "running" && a.durationMs == null) return now;
+  return a.startedAt + (a.durationMs ?? 0);
+}
+
+export function phaseRollups(
+  graph: AgentGraph,
+  runId: string,
+  now: number = Date.now(),
+): Map<number, PhaseRollup> {
   const out = new Map<number, PhaseRollup>();
   for (const [p, agents] of groupByPhase(graph, runId)) {
     const r: PhaseRollup = {
@@ -46,7 +59,7 @@ export function phaseRollups(graph: AgentGraph, runId: string): Map<number, Phas
       r.tokens += a.tokens ?? 0;
       r.toolUses += a.toolUses ?? 0;
       if (a.startedAt != null) {
-        const end = a.startedAt + (a.durationMs ?? 0);
+        const end = agentEnd(a, now) ?? a.startedAt;
         if (a.startedAt < minStart) minStart = a.startedAt;
         if (end > maxEnd) maxEnd = end;
       }
@@ -60,13 +73,17 @@ export function phaseRollups(graph: AgentGraph, runId: string): Map<number, Phas
   return out;
 }
 
-// Max number of agents whose [startedAt, startedAt+durationMs) intervals overlap.
-export function peakParallelism(agents: AgentGraphNode[]): number {
+// Max number of agents whose [startedAt, end) intervals overlap. A running
+// agent's interval extends to `now` (see agentEnd) so live peak isn't stuck ≤1.
+export function peakParallelism(
+  agents: AgentGraphNode[],
+  now: number = Date.now(),
+): number {
   const events: Array<[number, number]> = []; // [time, +1|-1]
   for (const a of agents) {
     if (a.startedAt == null) continue;
     events.push([a.startedAt, 1]);
-    events.push([a.startedAt + (a.durationMs ?? 0), -1]);
+    events.push([agentEnd(a, now) ?? a.startedAt, -1]);
   }
   events.sort((x, y) => x[0] - y[0] || x[1] - y[1]); // ends (-1) before starts (+1) at a tie
   let cur = 0;
