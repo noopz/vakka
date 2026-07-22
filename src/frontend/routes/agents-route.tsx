@@ -10,7 +10,6 @@
 // (transcript + staleness + session-root-only controls) lives in AgentInspector.
 import { useEffect } from "preact/hooks";
 import { useSignal } from "@preact/signals";
-import type { AgentGraphNode } from "../../shared/agent-graph-types.js";
 import { useAgentGraph } from "../hooks/use-agent-graph.js";
 import { AgentTree } from "../components/agent-tree.js";
 import { AgentInspector } from "../components/agent-inspector.js";
@@ -45,7 +44,11 @@ export function AgentsRoute({ sdkId }: { sdkId: string }) {
     currentSessionId.value = sdkId;
   }
 
-  const selected = useSignal<AgentGraphNode | null>(null);
+  // Track only the selected node's id — never a frozen node object. The live
+  // node is re-derived from the current graph each render, so its status,
+  // lastActivityMs, and metrics stay honest as the graph updates (a frozen
+  // snapshot would make the inspector's staleness clock lie).
+  const selectedId = useSignal<string | null>(null);
   // View mode for the two-pane shell. Seeded null and set once when the graph
   // first loads (see the effect keyed on sessionId below): "swarm" when the run
   // exists, else "tree". After that the user's manual toggle wins — the effect
@@ -108,6 +111,12 @@ export function AgentsRoute({ sdkId }: { sdkId: string }) {
     mode.value = g.runs.length > 0 ? "swarm" : "tree";
   }, [graph.value?.sessionId]);
 
+  // Clear the selection when the session changes so navigating /agents/A →
+  // /agents/B doesn't leave A's node id resolving against B's graph.
+  useEffect(() => {
+    selectedId.value = null;
+  }, [sdkId]);
+
   useEffect(
     () => () => {
       currentSessionId.value = null;
@@ -116,6 +125,10 @@ export function AgentsRoute({ sdkId }: { sdkId: string }) {
   );
 
   const g = graph.value;
+  // The LIVE node for the current selection — re-derived every render so the
+  // inspector always sees fresh status/metrics. If the id vanished from the
+  // graph (run replaced, node dropped) this is null → inspector closes.
+  const selectedNode = g?.nodes.find((n) => n.id === selectedId.value) ?? null;
   const projectName = projectPath?.split("/").pop() ?? projectPath;
   const run = g?.runs[0] ?? null;
   const runStatus = run?.status ?? (g ? "session" : null);
@@ -188,17 +201,17 @@ export function AgentsRoute({ sdkId }: { sdkId: string }) {
               <SwarmView
                 graph={g}
                 runId={g.runs[0].runId}
-                selectedId={selected.value?.id ?? null}
+                selectedId={selectedId.value}
                 onSelect={(n) => {
-                  selected.value = n;
+                  selectedId.value = n.id;
                 }}
               />
             ) : g.nodes.length > 0 ? (
               <AgentTree
                 graph={g}
-                selectedId={selected.value?.id ?? null}
+                selectedId={selectedId.value}
                 onSelect={(n) => {
-                  selected.value = n;
+                  selectedId.value = n.id;
                 }}
               />
             ) : (
@@ -214,9 +227,9 @@ export function AgentsRoute({ sdkId }: { sdkId: string }) {
         </section>
 
         <aside class="agents-inspector">
-          {selected.value && projectPath ? (
+          {selectedNode && projectPath ? (
             <AgentInspector
-              node={selected.value}
+              node={selectedNode}
               sdkId={sdkId}
               projectPath={projectPath}
             />
