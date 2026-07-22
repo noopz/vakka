@@ -43,6 +43,23 @@ export function buildPtyClaudeArgs(config: PtyClaudeConfig): {
     BUN_OPTIONS: `--preload ${config.preloadPath}`,
     TERM: "xterm-256color",
   } as Record<string, string>;
+  // Strip inherited parent-session identity. If the manager is itself launched
+  // from inside a Claude Code session (or any parent `claude`), process.env
+  // carries CLAUDE_CODE_SESSION_ID / CLAUDE_CODE_CHILD_SESSION=1 / entrypoint
+  // markers. A spawned claude that sees these treats itself as a CHILD/subagent
+  // session: it does NOT write its own ~/.claude/sessions/<pid>.json manifest,
+  // so awaitPtySdkSessionId never resolves and sdk_session_id (→ resume,
+  // background-tasks, the live agent-graph) is dead. We spawn a top-level
+  // interactive session, so drop the leaked markers. Auth-related CLAUDE_CODE_*
+  // (exec path, key-helper TTL) are deliberately preserved.
+  for (const k of [
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDECODE",
+  ]) {
+    delete env[k];
+  }
   return { cmd, env };
 }
 
