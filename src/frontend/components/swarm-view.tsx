@@ -12,6 +12,7 @@
 // Pure presentation over the existing AgentGraph — all grouping/rollup math is
 // in ../utils/swarm-layout.js. Task 3 drops this into AgentsRoute behind a
 // Tree | Swarm toggle; the component is self-contained so that wiring is trivial.
+import { Fragment } from "preact";
 import type {
   AgentGraph,
   AgentGraphNode,
@@ -168,13 +169,18 @@ export function SwarmView({
       {/* phase stepper */}
       <div class="swarm-stepper">
         {run.phases.map((p, i) => {
-          const st = stepState(i, run, rollups);
-          const iters = run.iterations[i] ?? 1;
+          // Key stepper state/iterations off the phase's own index (matching the
+          // columns), not the loop position — the two diverge if phases aren't a
+          // contiguous 0..n range.
+          const st = stepState(p.index, run, rollups);
+          const iters = run.iterations[p.index] ?? 1;
           return (
-            <>
+            <Fragment key={p.index}>
               {i > 0 && <span class="swarm-stepline" />}
-              <div class={`swarm-step ${st}`} key={p.index}>
-                <span class="swarm-step-num">{st === "done" ? "✓" : i + 1}</span>
+              <div class={`swarm-step ${st}`}>
+                <span class="swarm-step-num">
+                  {st === "done" ? "✓" : p.index + 1}
+                </span>
                 <span class="swarm-step-label">
                   <span class="swarm-step-name">{p.title}</span>
                   {iters > 1 && (
@@ -182,7 +188,7 @@ export function SwarmView({
                   )}
                 </span>
               </div>
-            </>
+            </Fragment>
           );
         })}
       </div>

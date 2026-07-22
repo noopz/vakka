@@ -28,6 +28,9 @@ export function AgentCard({
   const cardClass = `agent-card ${cls}${
     node.id === selectedId ? " selected" : ""
   }`;
+  // "—" already reads as "unknown"; don't tack " tok" onto it.
+  const tokens = formatTokens(node.tokens);
+  const tokenText = tokens === "—" ? tokens : `${tokens} tok`;
   return (
     <Clickable
       as="button"
@@ -51,7 +54,7 @@ export function AgentCard({
         </span>
       )}
       <span class="agent-card-foot">
-        <span>{formatTokens(node.tokens)} tok</span>
+        <span>{tokenText}</span>
         <span class="dim">{node.toolUses ?? "—"} tools</span>
         <span>{formatElapsed(node.durationMs)}</span>
       </span>

@@ -174,9 +174,15 @@ export function AgentsRoute({ sdkId }: { sdkId: string }) {
   const runCount = g?.runs.length ?? 0;
   const chosenRunIndex = g?.runs.findIndex((r) => r.runId === chosenRunId) ?? -1;
   const running = g?.nodes.filter((n) => n.status === "running").length ?? 0;
+  // Match the chip/rollup definition of "failed" (failed + killed +
+  // interrupted) so the header count stays consistent with them.
   const failed =
-    g?.nodes.filter((n) => n.status === "failed" || n.status === "killed")
-      .length ?? 0;
+    g?.nodes.filter(
+      (n) =>
+        n.status === "failed" ||
+        n.status === "killed" ||
+        n.status === "interrupted",
+    ).length ?? 0;
   const total = g?.nodes.length ?? 0;
   const hasRun = (g?.runs.length ?? 0) > 0;
   // Effective mode: the seeded/toggled value, or (pre-seed / no-run) the same
