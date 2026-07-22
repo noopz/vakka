@@ -42,6 +42,24 @@ describe("readWorkflowPlan", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  test("anchors on `export const meta` so an earlier decoy `phases: [...]` string is ignored", () => {
+    const root = setup(
+      // A decoy string literal (with its own bracket) BEFORE the meta object —
+      // the old indexOf("phases:") from 0 would latch onto this and mis-parse.
+      `const examples = "phases: [not, a, plan]";\n` +
+        `export const meta = {\n` +
+        `  name: 'review-changes',\n` +
+        `  phases: [\n` +
+        `    { title: 'Real', detail: 'the actual plan' },\n` +
+        `  ],\n` +
+        `}\n`,
+    );
+    const plan = readWorkflowPlan(SESSION, KEY, RUN, { projectsRoot: root });
+    expect(plan).not.toBeNull();
+    expect(plan!.map((p) => p.title)).toEqual(["Real"]);
+    rmSync(root, { recursive: true, force: true });
+  });
+
   test("unparseable / missing script → null (graceful fallback, no throw)", () => {
     const root = setup(`export const meta = { phases: [ { title: 'x', detail: `); // truncated
     expect(readWorkflowPlan(SESSION, KEY, RUN, { projectsRoot: root })).toBeNull();

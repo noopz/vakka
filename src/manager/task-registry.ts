@@ -195,3 +195,24 @@ export function readBashOutput(tasksDir: string, taskId: string, maxBytes = 256 
     return null;
   }
 }
+
+/**
+ * Historical fallback: once a session ends the /tmp registry is reaped, so
+ * readBashOutput finds nothing — but CC persists each background-bash's stdout
+ * under <session>/tool-results/<taskId>.txt (keyed by the same b* task id).
+ * Read that (tail-capped) so historical/synthesized bash nodes still show output.
+ */
+export function readHistoricalBashOutput(
+  sessionDir: string,
+  taskId: string,
+  maxBytes = 256 * 1024,
+): string | null {
+  const full = join(sessionDir, "tool-results", `${taskId}.txt`);
+  try {
+    if (lstatSync(full).isSymbolicLink()) return null; // don't follow a planted symlink
+    const buf = readFileSync(full);
+    return buf.subarray(Math.max(0, buf.length - maxBytes)).toString("utf8");
+  } catch {
+    return null;
+  }
+}

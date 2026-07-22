@@ -70,4 +70,35 @@ describe("readAgentGraph", () => {
     expect(node?.status).toBe("failed");
     rmSync(root, { recursive: true, force: true });
   });
+
+  test("discovers a historical run from workflows/<runId>.json even with no subagent files", async () => {
+    const root = mkdtempSync(join(tmpdir(), "vakka-ag-"));
+    const runId = "run-historical-1";
+    const wfDir = join(root, KEY, S, "workflows");
+    mkdirSync(wfDir, { recursive: true });
+    // No subagents dir at all → the old subagent-derived discovery finds nothing.
+    writeFileSync(
+      join(wfDir, `${runId}.json`),
+      JSON.stringify({
+        status: "done",
+        phases: [{ title: "Phase 1", detail: "d" }],
+        workflowProgress: [],
+      }),
+    );
+    const g = await readAgentGraph(S, KEY, { projectsRoot: root, liveSessionIds: new Set() });
+    expect(g.runs.some((r) => r.runId === runId)).toBe(true);
+    expect(g.nodes.some((n) => n.kind === "workflow" && n.id === runId)).toBe(true);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  test("discovers a journal-only run from subagents/workflows/<runId>/", async () => {
+    const root = mkdtempSync(join(tmpdir(), "vakka-ag-"));
+    const runId = "run-journal-1";
+    const jd = join(root, KEY, S, "subagents", "workflows", runId);
+    mkdirSync(jd, { recursive: true });
+    writeFileSync(join(jd, "journal.jsonl"), "");
+    const g = await readAgentGraph(S, KEY, { projectsRoot: root, liveSessionIds: new Set() });
+    expect(g.runs.some((r) => r.runId === runId)).toBe(true);
+    rmSync(root, { recursive: true, force: true });
+  });
 });

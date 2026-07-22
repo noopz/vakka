@@ -5,7 +5,7 @@
 //   <projectsRoot>/<key>/<session>/workflows/scripts/<name>-<runId>.js  (plan)
 //   <projectsRoot>/<key>/<session>/workflows/<runId>.json               (post-hoc)
 //   <projectsRoot>/<key>/<session>/subagents/workflows/<runId>/journal.jsonl (live)
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { WorkflowPhase } from "../shared/agent-graph-types.js";
@@ -24,35 +24,65 @@ function scriptsDir(o: Opts, key: string, session: string): string {
 // Slice out the `phases: [ ... ]` array literal from meta and pull each
 // { title, detail } via quote-aware bracket matching. NEVER eval — scripts are
 // model-generated; a plain regex dies on an apostrophe or a nested `[`.
+// A workflow script is written once and never changes; the live rebuild poll
+// re-parsed it (readdir + readFile + balanced scan) every tick. Cache by the
+// script file's mtime so an unchanged plan is a cheap stat() + hit.
+const planCache = new Map<string, { mtimeMs: number; plan: WorkflowPhase[] | null }>();
+
 export function readWorkflowPlan(
   session: string,
   key: string,
   runId: string,
   o: Opts = {},
 ): WorkflowPhase[] | null {
-  let text: string;
+  let filePath: string;
+  let mtimeMs: number;
   try {
     const dir = scriptsDir(o, key, session);
     const file = readdirSync(dir).find((n) => n.endsWith(`-${runId}.js`));
     if (!file) return null;
-    text = readFileSync(join(dir, file), "utf8");
+    filePath = join(dir, file);
+    mtimeMs = statSync(filePath).mtimeMs;
   } catch {
     return null;
   }
-  const arr = sliceBalanced(text, "phases:");
-  if (!arr) return null;
-  const phases: WorkflowPhase[] = [];
-  for (const obj of splitTopLevelObjects(arr)) {
-    const title = strField(obj, "title");
-    if (title == null) continue;
-    phases.push({ index: phases.length, title, detail: strField(obj, "detail") ?? "" });
+  const cached = planCache.get(filePath);
+  if (cached && cached.mtimeMs === mtimeMs) return cached.plan;
+
+  let text: string;
+  try {
+    text = readFileSync(filePath, "utf8");
+  } catch {
+    return null;
   }
-  return phases.length ? phases : null;
+  // Anchor the `phases:` scan on the `meta` object so a "phases:" substring
+  // inside an EARLIER string literal (e.g. prose in a description) can't be
+  // mistaken for the plan array. Fall back to offset 0 if no meta anchor.
+  const metaMatch = /export\s+const\s+meta\b/.exec(text) ?? /\bmeta\s*[:=]/.exec(text);
+  const arr = sliceBalanced(text, "phases:", metaMatch ? metaMatch.index : 0);
+  let plan: WorkflowPhase[] | null = null;
+  if (arr) {
+    const phases: WorkflowPhase[] = [];
+    for (const obj of splitTopLevelObjects(arr)) {
+      const title = strField(obj, "title");
+      if (title == null) continue;
+      phases.push({ index: phases.length, title, detail: strField(obj, "detail") ?? "" });
+    }
+    plan = phases.length ? phases : null;
+  }
+  planCache.set(filePath, { mtimeMs, plan });
+  return plan;
 }
 
-// Return the text inside the [...] that follows `key`, respecting quotes/nesting.
-function sliceBalanced(text: string, key: string): string | null {
-  const at = text.indexOf(key);
+// Test seam.
+export function _clearWorkflowPlanCache(): void {
+  planCache.clear();
+}
+
+// Return the text inside the [...] that follows `key` at or after `from`,
+// respecting quotes/nesting.
+function sliceBalanced(text: string, key: string, from = 0): string | null {
+  const at = text.indexOf(key, from);
   if (at < 0) return null;
   const open = text.indexOf("[", at);
   if (open < 0) return null;

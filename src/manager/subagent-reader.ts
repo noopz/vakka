@@ -143,6 +143,13 @@ function safeStatMs(path: string): number {
 // A hit is valid only when BOTH the jsonl mtime AND the meta.json mtime match:
 // the sidecar can land/change after the jsonl, so keying on jsonl alone would
 // serve stale metadata. Mirrors external-transcripts' previewCache.
+// Bounded LRU (delete+set recency like jsonl-cache): a long-lived web process
+// watching many sessions would otherwise grow this map without limit. Entries
+// are (jsonl mtime + meta mtime) validated on read, so a bounded cap can't serve
+// stale data. finalReport is capped at store time (§4a) so a huge final report
+// isn't retained in full behind the tree/inspector preview.
+const SUMMARY_CACHE_MAX = 512;
+const FINAL_REPORT_MAX = 500;
 const summaryCache = new Map<string, { mtimeMs: number; metaMtimeMs: number; summary: SubagentSummary }>();
 
 function summarize(
@@ -152,10 +159,13 @@ function summarize(
   meta: { agentType: string | null; parentAgentId: string | null; toolUseId: string | null },
   runId: string | null,
 ): SubagentSummary {
+  const finalReport = lastAssistantText(records);
   return {
     agentId,
     taskPrompt: firstUserText(records),
-    finalReport: lastAssistantText(records),
+    // Cap at store time so the cache never retains a multi-KB report — the
+    // full transcript is fetched lazily via decodeSubagent.
+    finalReport: finalReport == null ? null : finalReport.slice(0, FINAL_REPORT_MAX),
     toolUseCount: countToolUses(records),
     mtimeMs,
     endsWithText: endsWithText(records),
@@ -233,12 +243,19 @@ export async function listSubagents(
       const metaMtimeMs = safeStatMs(metaPath);
       const cached = summaryCache.get(full);
       if (cached && cached.mtimeMs === st.mtimeMs && cached.metaMtimeMs === metaMtimeMs) {
+        summaryCache.delete(full);
+        summaryCache.set(full, cached); // refresh recency
         out.push(cached.summary);
         continue;
       }
       const text = await readFile(full, "utf8");
       const summary = summarize(agentId, st.mtimeMs, parseJsonLines(text), readMeta(metaPath), runId);
+      summaryCache.delete(full);
       summaryCache.set(full, { mtimeMs: st.mtimeMs, metaMtimeMs, summary });
+      if (summaryCache.size > SUMMARY_CACHE_MAX) {
+        const oldest = summaryCache.keys().next().value;
+        if (oldest !== undefined) summaryCache.delete(oldest);
+      }
       out.push(summary);
     } catch {
       // unreadable file — skip

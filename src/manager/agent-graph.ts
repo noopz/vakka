@@ -9,6 +9,7 @@ import type {
 } from "../shared/agent-graph-types.js";
 import type { BashTask, SubagentSummary, TaskNotification } from "../shared/background-task-types.js";
 import { type AgentGraphSummary, summarizeGraph } from "../shared/agent-graph-summary.js";
+import { readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { readJsonlRecordsCached } from "./jsonl-cache.js";
@@ -225,12 +226,17 @@ export function buildAgentGraph(input: GraphInput): AgentGraph {
       summary: null,
     });
   }
+  // Index nodes by id ONCE — the snapshot loop below applied per-agent data with
+  // nodes.find() per agent (O(n·m) on a big graph). All lookups target the
+  // session/agent/bash nodes added above; workflow group nodes are pushed during
+  // the loop but never looked up, so a single up-front map is correct.
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
   const runs: AgentGraphRun[] = input.runs.map((r) => {
     const phases = r.snapshot?.phases?.length ? r.snapshot.phases : (r.plan ?? []);
     // Apply exact per-agent data from the snapshot (post-hoc, authoritative).
     if (r.snapshot) {
       for (const a of r.snapshot.agents) {
-        const n = nodes.find((x) => x.id === a.agentId);
+        const n = nodeById.get(a.agentId);
         if (n) {
           n.phaseIndex = a.phaseIndex;
           if (a.model) n.model = a.model;
@@ -295,6 +301,29 @@ export function buildAgentGraphSummary(g: AgentGraph): AgentGraphSummary {
 // <task-notification> blocks carry authoritative task statuses (bash tasks
 // have no on-disk terminal signal otherwise), so read + parse them here and
 // feed them into buildAgentGraph.
+// Union run ids from the two on-disk run stores a subagent listing can miss:
+// workflows/<runId>.json (post-hoc snapshots) and subagents/workflows/<runId>/
+// (live journal dirs). Best-effort — a missing dir just contributes nothing.
+function discoverRunIds(root: string, projectKey: string, sessionId: string): string[] {
+  const out = new Set<string>();
+  try {
+    for (const n of readdirSync(join(root, projectKey, sessionId, "workflows"))) {
+      if (n.endsWith(".json")) out.add(n.slice(0, -".json".length));
+    }
+  } catch {
+    /* no workflows dir */
+  }
+  try {
+    const dirents = readdirSync(join(root, projectKey, sessionId, "subagents", "workflows"), {
+      withFileTypes: true,
+    });
+    for (const d of dirents) if (d.isDirectory()) out.add(d.name);
+  } catch {
+    /* no subagents/workflows dir */
+  }
+  return [...out];
+}
+
 export async function readAgentGraph(
   sessionId: string,
   projectKey: string,
@@ -302,8 +331,18 @@ export async function readAgentGraph(
 ): Promise<AgentGraph> {
   const root = opts.projectsRoot ?? join(homedir(), ".claude/projects");
   const subagents = await listSubagents(sessionId, projectKey, { projectsRoot: root });
-  // Discover run ids from the subagents that live under subagents/workflows/<runId>/.
-  const runIds = [...new Set(subagents.map((s) => s.runId).filter((x): x is string => !!x))];
+  // Discover run ids from THREE sources and union them: the subagents' runId (a
+  // live run with agents on disk), the post-hoc workflows/<runId>.json snapshots
+  // (a historical run whose agents' files are gone), and the live
+  // subagents/workflows/<runId>/ journal dirs (a run that has started but not yet
+  // written agent files). Deriving from subagents alone hides journal-only or
+  // historical-snapshot-only runs entirely.
+  const runIds = [
+    ...new Set([
+      ...subagents.map((s) => s.runId).filter((x): x is string => !!x),
+      ...discoverRunIds(root, projectKey, sessionId),
+    ]),
+  ];
   const runs: RunInput[] = runIds.map((runId) => ({
     runId,
     plan: readWorkflowPlan(sessionId, projectKey, runId, { projectsRoot: root }),

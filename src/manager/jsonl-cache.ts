@@ -21,7 +21,10 @@ interface Entry {
 // Bounded: parsed record arrays for big transcripts are memory-heavy; only the
 // handful of files under active polling benefit from caching. Map iteration
 // order = insertion order → cheap LRU-ish eviction of the oldest entry.
-const MAX_ENTRIES = 8;
+// 8 thrashed once agent-graph (parent jsonl) + subagent summaries + transcripts
+// began sharing this cache; 64 fits the working set. Entries are mtime+size
+// validated on every read, so a larger cap can never serve stale data.
+const MAX_ENTRIES = 64;
 const cache = new Map<string, Entry>();
 
 export function readJsonlRecordsCached(filePath: string): any[] | null {

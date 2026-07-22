@@ -55,12 +55,13 @@ describe("readJsonlRecordsCached", () => {
   });
 
   test("evicts the oldest entry past the cap (bounded memory)", () => {
-    // cap is 8 — fill 9 files, then re-read the first: it must re-parse
+    // cap is 64 — fill 65 files, then re-read the first: it must re-parse
     // (identity changes) because it was evicted.
+    const N = 65;
     const paths: string[] = [];
-    for (let i = 0; i < 9; i++) paths.push(write(`evict-${i}.jsonl`, [{ i }]));
+    for (let i = 0; i < N; i++) paths.push(write(`evict-${i}.jsonl`, [{ i }]));
     const firstBefore = readJsonlRecordsCached(paths[0]);
-    for (let i = 1; i < 9; i++) readJsonlRecordsCached(paths[i]);
+    for (let i = 1; i < N; i++) readJsonlRecordsCached(paths[i]);
     const firstAfter = readJsonlRecordsCached(paths[0]);
     expect(firstAfter).toHaveLength(1);
     expect(firstAfter).not.toBe(firstBefore); // evicted → fresh parse

@@ -21,6 +21,7 @@ import {
   discoverTasksDir,
   listBashTasks,
   readBashOutput,
+  readHistoricalBashOutput,
 } from "../manager/task-registry.js";
 import { mergeBackgroundTasks, detectTurnInFlight } from "../manager/background-tasks.js";
 import { parseQueuedMessages } from "../manager/queued-messages.js";
@@ -774,10 +775,14 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
         return;
       }
       const projectKey = projectKeyForCwd(projectPath);
-      const tasksDir = discoverTasksDir(sdkId, projectKey, {
-        projectsRoot: join(homedir(), ".claude/projects"),
-      });
-      const output = tasksDir ? readBashOutput(tasksDir, taskId) : null;
+      const projectsRoot = join(homedir(), ".claude/projects");
+      const tasksDir = discoverTasksDir(sdkId, projectKey, { projectsRoot });
+      // Live path: /tmp registry .output. Historical fallback: once the session
+      // ends the registry is reaped, but CC persists stdout under
+      // <session>/tool-results/<taskId>.txt.
+      const output =
+        (tasksDir ? readBashOutput(tasksDir, taskId) : null) ??
+        readHistoricalBashOutput(join(projectsRoot, projectKey, sdkId), taskId);
       res.json({ output: output ?? "" });
     } catch (err) {
       logger.error("api", "Failed to read bash task", err);
