@@ -21,3 +21,5 @@ mocks/
 design/
 scripts/spike-*.ts
 docs/internal/
+test-results/
+playwright-report/
