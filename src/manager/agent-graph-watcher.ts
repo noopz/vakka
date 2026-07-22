@@ -19,7 +19,12 @@ import { readAgentGraph } from "./agent-graph.js";
 export interface AttachOpts {
   /** Override `~/.claude/projects` for testing. */
   projectsRoot?: string;
-  liveSessionIds: Set<string>;
+  /**
+   * Getter (NOT a frozen Set) evaluated on every rebuild. A Set captured at
+   * attach time goes stale the instant a session dies — its nodes would stream
+   * "running" forever. Re-reading the live set each rebuild keeps liveness honest.
+   */
+  liveSessionIds: () => Set<string>;
   /** Coalesce a burst of fs events into one rebuild (default 150ms). */
   debounceMs?: number;
   /** Safety-poll interval that catches changes fs.watch may miss (default 10s). */
@@ -33,6 +38,9 @@ interface Entry {
   poll: ReturnType<typeof setInterval>;
   debounce: ReturnType<typeof setTimeout> | null;
   lastHash: string;
+  // Monotonic rebuild token — a rebuild that finishes after a newer one started
+  // must not emit its (older) graph over the newer one (poll vs debounce race).
+  buildSeq: number;
   opts: AttachOpts;
   key: string;
   session: string;
@@ -58,6 +66,7 @@ export function attachWatcher(session: string, key: string, opts: AttachOpts): v
     }, opts.pollMs ?? 10_000),
     debounce: null,
     lastHash: "",
+    buildSeq: 0,
     opts,
     key,
     session,
@@ -90,17 +99,33 @@ function schedule(id: string): void {
 async function rebuild(id: string): Promise<void> {
   const e = reg.get(id);
   if (!e) return;
+  const seq = ++e.buildSeq;
   try {
     const g = await readAgentGraph(e.session, e.key, {
       projectsRoot: e.opts.projectsRoot,
-      liveSessionIds: e.opts.liveSessionIds,
+      liveSessionIds: e.opts.liveSessionIds(),
     });
     // A detach could have landed while readAgentGraph awaited — don't emit
     // (or mutate) a torn-down entry.
     if (reg.get(id) !== e) return;
-    const hash = `${g.nodes.length}:${g.nodes.map((n) => n.id + n.status + n.lastActivityMs).join(",")}`;
+    // A newer rebuild started (and possibly already emitted) while this one
+    // awaited — dropping this stale result keeps emits monotonic.
+    if (e.buildSeq !== seq) return;
+    // Fold run status/phase/iterations AND per-node phaseIndex+tokens into the
+    // dedup hash: the post-hoc wf.json snapshot lands run status/phases/tokens
+    // with NO node status or mtime change, so a node-only hash would suppress it.
+    const runHash = g.runs
+      .map((r) => `${r.runId}:${r.status}:${r.currentPhaseIndex}:${JSON.stringify(r.iterations)}`)
+      .join(",");
+    const nodeHash = g.nodes
+      .map((n) => n.id + n.status + n.lastActivityMs + n.phaseIndex + n.tokens)
+      .join(",");
+    const hash = `${g.nodes.length}:${nodeHash}|${runHash}`;
     if (hash === e.lastHash) return; // no material change → skip the emit
     e.lastHash = hash;
+    // buildAgentGraph stamps updatedAt=0; only the GET route stamped it before,
+    // so pushed (live) graphs carried a bogus 0. Stamp on emit.
+    g.updatedAt = Date.now();
     e.opts.onGraph(g);
   } catch {
     // transient read error — the next poll retries

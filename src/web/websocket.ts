@@ -450,11 +450,14 @@ function subscribeToSession(
       // + fan-out filter; the frontend's useAgentGraph rejects a mismatched
       // msg.sessionId, so it MUST equal what the client subscribed with);
       // session/key = sdk id + project key for reads.
-      const liveSessionIds = new Set(
-        listLiveProcesses()
-          .map((p) => p.sdk_session_id)
-          .filter((x): x is string => !!x),
-      );
+      // Getter (re-evaluated each rebuild) so a session that dies while watched
+      // stops reporting its nodes as "running".
+      const liveSessionIds = (): Set<string> =>
+        new Set(
+          listLiveProcesses()
+            .map((p) => p.sdk_session_id)
+            .filter((x): x is string => !!x),
+        );
       attachPublishingWatcher(mqttClient, sessionId, sdkId, key, { liveSessionIds });
       state.graphKeys.set(sessionId, { session: sdkId, key });
     }

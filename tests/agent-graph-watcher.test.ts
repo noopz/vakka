@@ -37,7 +37,7 @@ describe("agent-graph-watcher", () => {
     const graphs: AgentGraph[] = [];
     attachWatcher(S, KEY, {
       projectsRoot: root,
-      liveSessionIds: new Set([S]),
+      liveSessionIds: () => new Set([S]),
       debounceMs: 20,
       pollMs: 40,
       onGraph: (g) => graphs.push(g),
@@ -63,7 +63,7 @@ describe("agent-graph-watcher", () => {
 
     const opts = {
       projectsRoot: root,
-      liveSessionIds: new Set([S]),
+      liveSessionIds: () => new Set([S]),
       debounceMs: 20,
       pollMs: 1000,
       onGraph: () => {},
@@ -87,7 +87,7 @@ describe("agent-graph-watcher", () => {
     expect(() =>
       attachWatcher(S, KEY, {
         projectsRoot: root,
-        liveSessionIds: new Set([S]),
+        liveSessionIds: () => new Set([S]),
         debounceMs: 20,
         pollMs: 40,
         onGraph: (g) => graphs.push(g),
@@ -122,7 +122,7 @@ describe("agent-graph-watcher", () => {
     // the web wiring passes them separately for sdk-wrapper sessions).
     attachPublishingWatcher(fakeMqtt, S, S, KEY, {
       projectsRoot: root,
-      liveSessionIds: new Set([S]),
+      liveSessionIds: () => new Set([S]),
       debounceMs: 20,
       pollMs: 40,
     });
@@ -141,6 +141,57 @@ describe("agent-graph-watcher", () => {
     expect(_watcherCount()).toBe(0);
   });
 
+  test("re-evaluates liveSessionIds each rebuild → a dying session stops reporting running", async () => {
+    const root = tempRoot();
+    const S = "ffffffff-6666-4fff-8fff-ffffffffffff";
+    const sd = join(root, KEY, S, "subagents");
+    mkdirSync(sd, { recursive: true });
+    writeFileSync(join(sd, "agent-f1.jsonl"), AGENT_RECORD);
+
+    let live = true; // flipped to false mid-flight to simulate the session dying
+    const graphs: AgentGraph[] = [];
+    attachWatcher(S, KEY, {
+      projectsRoot: root,
+      liveSessionIds: () => (live ? new Set([S]) : new Set()),
+      debounceMs: 20,
+      pollMs: 30,
+      onGraph: (g) => graphs.push(g),
+    });
+
+    await wait(120);
+    expect(graphs.at(-1)?.nodes.find((n) => n.id === S)?.status).toBe("running");
+
+    live = false; // session died — the getter must reflect it on the next poll
+    await wait(120);
+    expect(graphs.at(-1)?.nodes.find((n) => n.id === S)?.status).toBe("completed");
+
+    detachWatcher(S, KEY);
+    expect(_watcherCount()).toBe(0);
+  });
+
+  test("stamps a non-zero updatedAt on pushed graphs", async () => {
+    const root = tempRoot();
+    const S = "99999999-7777-4999-8999-999999999999";
+    const sd = join(root, KEY, S, "subagents");
+    mkdirSync(sd, { recursive: true });
+    writeFileSync(join(sd, "agent-g1.jsonl"), AGENT_RECORD);
+
+    const graphs: AgentGraph[] = [];
+    attachWatcher(S, KEY, {
+      projectsRoot: root,
+      liveSessionIds: () => new Set([S]),
+      debounceMs: 20,
+      pollMs: 40,
+      onGraph: (g) => graphs.push(g),
+    });
+    await wait(120);
+    expect(graphs.length).toBeGreaterThan(0);
+    expect(graphs.at(-1)!.updatedAt).toBeGreaterThan(0);
+
+    detachWatcher(S, KEY);
+    expect(_watcherCount()).toBe(0);
+  });
+
   test("de-duplicates emits when the graph does not materially change", async () => {
     const root = tempRoot();
     const S = "dddddddd-4444-4ddd-8ddd-dddddddddddd";
@@ -151,7 +202,7 @@ describe("agent-graph-watcher", () => {
     const graphs: AgentGraph[] = [];
     attachWatcher(S, KEY, {
       projectsRoot: root,
-      liveSessionIds: new Set([S]),
+      liveSessionIds: () => new Set([S]),
       debounceMs: 20,
       pollMs: 30,
       onGraph: (g) => graphs.push(g),
