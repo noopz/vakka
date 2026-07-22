@@ -10,6 +10,7 @@
 // (transcript + staleness + session-root-only controls) lives in AgentInspector.
 import { useEffect, useRef } from "preact/hooks";
 import { useSignal } from "@preact/signals";
+import type { AgentGraph } from "../../shared/agent-graph-types.js";
 import { useAgentGraph } from "../hooks/use-agent-graph.js";
 import { AgentTree } from "../components/agent-tree.js";
 import { AgentInspector } from "../components/agent-inspector.js";
@@ -39,6 +40,29 @@ function resolveProjectPathSync(sdkId: string): string | null {
   return null;
 }
 
+// The run to default the swarm view to: the most recent one. We approximate
+// recency by the latest node start time within each run, tie-broken toward
+// later array positions (the backend appends newly discovered runs). Falls back
+// to the last element when no node carries a startedAt.
+function mostRecentRunId(g: AgentGraph): string | null {
+  if (g.runs.length === 0) return null;
+  let bestId = g.runs[g.runs.length - 1].runId;
+  let bestKey = Number.NEGATIVE_INFINITY;
+  for (const r of g.runs) {
+    let maxStart = Number.NEGATIVE_INFINITY;
+    for (const n of g.nodes) {
+      if (n.runId === r.runId && n.startedAt != null && n.startedAt > maxStart)
+        maxStart = n.startedAt;
+    }
+    // >= so a later run wins ties (most recently appended/discovered).
+    if (maxStart >= bestKey) {
+      bestKey = maxStart;
+      bestId = r.runId;
+    }
+  }
+  return bestId;
+}
+
 export function AgentsRoute({ sdkId }: { sdkId: string }) {
   if (currentSessionId.value !== sdkId) {
     currentSessionId.value = sdkId;
@@ -54,6 +78,9 @@ export function AgentsRoute({ sdkId }: { sdkId: string }) {
   // exists, else "tree". After that the user's manual toggle wins — the effect
   // only reseeds when the session itself changes.
   const mode = useSignal<"swarm" | "tree" | null>(null);
+  // Which run the swarm view shows. Null → follow the most-recent default.
+  // A manual pick sticks until the session changes or the run disappears.
+  const pickedRunId = useSignal<string | null>(null);
   // Async-fetched projectPath, used only when the sync sources don't know the
   // id. Mirrors CliRoute's cwd-sweep resolution.
   const fetched = useSignal<string | null>(null);
@@ -120,6 +147,7 @@ export function AgentsRoute({ sdkId }: { sdkId: string }) {
   // /agents/B doesn't leave A's node id resolving against B's graph.
   useEffect(() => {
     selectedId.value = null;
+    pickedRunId.value = null;
   }, [sdkId]);
 
   useEffect(
@@ -135,8 +163,16 @@ export function AgentsRoute({ sdkId }: { sdkId: string }) {
   // graph (run replaced, node dropped) this is null → inspector closes.
   const selectedNode = g?.nodes.find((n) => n.id === selectedId.value) ?? null;
   const projectName = projectPath?.split("/").pop() ?? projectPath;
-  const run = g?.runs[0] ?? null;
+  // The chosen run: an in-range manual pick, else the most-recent default.
+  const defaultRunId = g ? mostRecentRunId(g) : null;
+  const chosenRunId =
+    pickedRunId.value && g?.runs.some((r) => r.runId === pickedRunId.value)
+      ? pickedRunId.value
+      : defaultRunId;
+  const run = g?.runs.find((r) => r.runId === chosenRunId) ?? null;
   const runStatus = run?.status ?? (g ? "session" : null);
+  const runCount = g?.runs.length ?? 0;
+  const chosenRunIndex = g?.runs.findIndex((r) => r.runId === chosenRunId) ?? -1;
   const running = g?.nodes.filter((n) => n.status === "running").length ?? 0;
   const failed =
     g?.nodes.filter((n) => n.status === "failed" || n.status === "killed")
@@ -181,6 +217,25 @@ export function AgentsRoute({ sdkId }: { sdkId: string }) {
                 </button>
               </div>
             )}
+            {runCount > 1 && (
+              <label class="agents-run-picker">
+                <span class="agents-run-picker-lbl">
+                  run {chosenRunIndex + 1} of {runCount}
+                </span>
+                <select
+                  value={chosenRunId ?? ""}
+                  onChange={(e) => {
+                    pickedRunId.value = (e.target as HTMLSelectElement).value;
+                  }}
+                >
+                  {g.runs.map((r, i) => (
+                    <option key={r.runId} value={r.runId}>
+                      run {i + 1} · {r.runId.slice(0, 8)} · {r.status}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <div class="agents-summary">
               {runStatus && (
                 <span class={`agents-runstate ${run?.status ?? "session"}`}>
@@ -205,7 +260,7 @@ export function AgentsRoute({ sdkId }: { sdkId: string }) {
             effMode === "swarm" && hasRun ? (
               <SwarmView
                 graph={g}
-                runId={g.runs[0].runId}
+                runId={chosenRunId ?? g.runs[0].runId}
                 selectedId={selectedId.value}
                 onSelect={(n) => {
                   selectedId.value = n.id;

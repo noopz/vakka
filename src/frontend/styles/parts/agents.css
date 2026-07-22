@@ -74,6 +74,25 @@
   background: var(--bg-3);
   font-weight: 600;
 }
+/* Run picker — shown only when a session has multiple workflow runs */
+.agents-run-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--fg-2);
+}
+.agents-run-picker select {
+  appearance: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--bg-3);
+  color: var(--fg-1);
+  font: inherit;
+  font-size: 11px;
+  padding: 3px 10px;
+  cursor: pointer;
+}
 .agents-runstate {
   padding: 2px 8px;
   border-radius: var(--radius-pill);
