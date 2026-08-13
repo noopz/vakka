@@ -28,9 +28,22 @@ describe("answerToKeys", () => {
     expect(answerToKeys({ kind: "plan", accept: false })).toEqual(["\x1b"]);
   });
 
-  test("permission allow = enter (cursor on default Yes); deny = down to No + enter", () => {
+  test("permission allow = enter (cursor on default Yes); deny = escape (cancel)", () => {
     expect(answerToKeys({ kind: "permission", allow: true })).toEqual(["\r"]);
-    expect(answerToKeys({ kind: "permission", allow: false })).toEqual(["\x1b[B", "\r"]);
+    expect(answerToKeys({ kind: "permission", allow: false })).toEqual(["\x1b"]);
+  });
+
+  // Regression guard for the 2.1.224 drift: the dialog gained a middle option
+  //   ❯1. Yes / 2. Yes, allow all edits during this session / 3. No
+  // so the old positional deny ([DOWN, ENTER]) selected option 2 — approving the
+  // call AND granting a session-wide blanket approval. Any deny that submits a
+  // selection is one dialog-layout change away from landing on a "Yes" variant,
+  // so assert the shape, not just today's bytes.
+  test("permission deny never submits a selection (positional deny fails unsafe)", () => {
+    const deny = answerToKeys({ kind: "permission", allow: false });
+    expect(deny).not.toContain("\r"); // never confirms whatever row the cursor is on
+    expect(deny).not.toContain("\x1b[B"); // never navigates by option position
+    expect(deny).toEqual(["\x1b"]);
   });
 
   test("throws on chosenIndex out of range", () => {

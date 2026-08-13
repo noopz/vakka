@@ -2,6 +2,7 @@
 // claude's native Ink prompt. THE version-coupled surface — auto-heal
 // regenerates this mapping when a CC version changes the widget behavior.
 // Keys proven against claude 2.1.160 (spike S5b): Down=\x1b[B, confirm=\r.
+// Re-verified live against claude 2.1.224.
 const DOWN = "\x1b[B";
 const ENTER = "\r";
 const ESC = "\x1b";
@@ -40,7 +41,22 @@ export function answerToKeys(answer) {
     case "plan":
       return answer.accept ? [ENTER] : [ESC];
     case "permission":
-      return answer.allow ? [ENTER] : [DOWN, ENTER];
+      // Deny CANCELS (Esc) rather than navigating to a "No" option.
+      //
+      // This used to be [DOWN, ENTER], written when the dialog was Yes/No. The
+      // dialog grew a middle option, so on 2.1.224 that sequence lands on
+      //   ❯1. Yes
+      //    2. Yes, allow all edits during this session   <-- [DOWN, ENTER] hits this
+      //    3. No
+      // i.e. deny APPROVED the tool call AND granted a session-wide blanket
+      // approval. Verified live: the file was written in the deny run.
+      //
+      // Counting DOWNs to reach "No" would just re-hardcode today's option
+      // count and fail unsafe again the next time the dialog changes. The
+      // dialog's own footer offers "Esc to cancel", which is position-
+      // independent, so deny sends Esc — the same reject key the plan card
+      // already uses. A deny must never submit a selection.
+      return answer.allow ? [ENTER] : [ESC];
     default:
       throw new Error(`unknown answer kind: ${answer.kind}`);
   }

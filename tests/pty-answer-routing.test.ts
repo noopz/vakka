@@ -34,10 +34,12 @@ describe("cardAnswerToKeystrokes", () => {
     expect(cardAnswerToKeystrokes(card, { decision: "allow" })).toBe("\r");
     expect(cardAnswerToKeystrokes(card, { decision: "deny" })).toBe("\x1b");
   });
-  test("permission_request allow → enter, deny → down+enter", () => {
+  test("permission_request allow → enter, deny → escape (cancel, never a selection)", () => {
     const card = { kind: "permission_request", payload: {} };
     expect(cardAnswerToKeystrokes(card, { decision: "allow" })).toBe("\r");
-    expect(cardAnswerToKeystrokes(card, { decision: "deny" })).toBe("\x1b[B\r");
+    expect(cardAnswerToKeystrokes(card, { decision: "deny" })).toBe("\x1b");
+    // deny_always is still a denial — it must not confirm a row either.
+    expect(cardAnswerToKeystrokes(card, { decision: "deny_always" })).toBe("\x1b");
   });
   test("unmappable (no matching option, no text) → null", () => {
     const card = { kind: "question", payload: { questions: [{ options: [{ label: "Red" }] }] } };
