@@ -23,3 +23,13 @@ scripts/spike-*.ts
 docs/internal/
 test-results/
 playwright-report/
+
+# machine-specific leak patterns — must never be committed (see CLAUDE.md)
+.leak-patterns.local
+
+# private/local-only docs — the specific paths live in .git/info/exclude,
+# which is never committed (naming them here would defeat the point)
+docs/private/
+
+# terminal capture dumps — embed the capturing machine's plugins/skills/account
+*.raw

@@ -1,28 +1,48 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { parseContext, selfCheck, PARSER_VERSION, toTokens, runStartupSelfCheck } from "../src/agent/context-parser.js";
+import {
+  parseContext,
+  selfCheck,
+  PARSER_VERSION,
+  toTokens,
+  runStartupSelfCheck,
+  SELF_CHECK_SAMPLE,
+} from "../src/agent/context-parser.js";
 
-const FIXTURE = readFileSync(join(import.meta.dir, "fixtures", "context-render.raw"), "utf8");
-const FIXTURE2 = readFileSync(join(import.meta.dir, "fixtures", "context-render-2.raw"), "utf8");
+// These tests used to run against two captured `/context` dumps
+// (tests/fixtures/context-render*.raw). Those dumps were removed: a real render
+// embeds the capturing machine's installed plugins, skills, agents, MCP servers
+// and account details, and the assertions that came with them hardcoded that
+// one environment — a specific plugin name, that machine's model window, its
+// command count. `/context` is live-populated, so none of that is a property of
+// the parser.
+//
+// Everything below is synthetic. SELF_CHECK_SAMPLE (in the parser) is the one
+// source of truth for the render's SHAPES — despaced category lines, the
+// Plugin(...)/Built-in grouping, k/~/< token forms — which is what the parser
+// actually has to handle. Add a shape here, not a dump.
 
-describe("parseContext (real /context render)", () => {
-  const r = parseContext(FIXTURE);
+describe("parseContext (synthetic render shapes)", () => {
+  const r = parseContext(SELF_CHECK_SAMPLE);
 
-  test("ok with the real fixture", () => {
+  test("parses", () => {
     expect(r.ok).toBe(true);
     expect(r.value).not.toBeNull();
   });
 
   test("headline gauge: total / max / percentage", () => {
     const c = r.value!.context;
+    expect(c.totalTokens).toBe(12000);
     expect(c.maxTokens).toBe(200000);
-    expect(c.totalTokens).toBeGreaterThan(30000);
-    expect(c.percentage).toBeGreaterThan(15);
-    expect(c.percentage).toBeLessThan(30);
+    expect(c.percentage).toBe(6);
   });
 
-  test("ALL category lines parse — including DESPACED forms (the spike bug)", () => {
+  test("model is captured and is never a slash-command", () => {
+    const model = r.value!.context.model;
+    expect(model.length).toBeGreaterThan(0);
+    expect(model.startsWith("/")).toBe(false);
+  });
+
+  test("ALL category lines parse — including the DESPACED forms (the spike bug)", () => {
     const names = r.value!.context.categories.map((c) => c.name.toLowerCase().replace(/\s+/g, ""));
     for (const want of [
       "systemprompt",
@@ -35,69 +55,36 @@ describe("parseContext (real /context render)", () => {
     ]) {
       expect(names).toContain(want);
     }
-    const sysTools = r.value!.context.categories.find(
-      (c) => c.name.toLowerCase().replace(/\s+/g, "") === "systemtools",
-    );
-    expect(sysTools!.tokens).toBeGreaterThan(10000);
+    const sysTools = names.indexOf("systemtools");
+    expect(sysTools).toBeGreaterThanOrEqual(0);
+    expect(r.value!.context.categories[sysTools]!.tokens).toBe(2000);
   });
 
-  test("slash commands include a plugin command and group source is captured", () => {
+  test("commands: plugin + built-in grouping, every command has a source", () => {
     const cmds = r.value!.commands;
-    expect(cmds.length).toBeGreaterThan(10);
-    const bs = cmds.find((c) => c.name === "example-command");
-    expect(bs).toBeDefined();
-    expect(bs!.source).toBe("example-plugin");
+    expect(cmds.length).toBeGreaterThan(0);
+    // Grouping is what matters, not WHICH plugin — plugin sets are per-machine.
     expect(cmds.some((c) => c.source === "built-in")).toBe(true);
-    // Regression: MCP tools / agents must NOT leak into commands (section classification)
-    expect(cmds.every((c) => !c.name.startsWith("mcp__"))).toBe(true);
-    // Every command must have a real source (classification didn't collapse)
+    expect(cmds.some((c) => c.source && c.source !== "built-in")).toBe(true);
     expect(cmds.every((c) => c.source && c.source.length > 0)).toBe(true);
   });
 
-  test("token parsing handles k-suffix, <20, and ~N forms", () => {
-    for (const c of r.value!.commands) {
-      if (c.tokens !== undefined) expect(c.tokens).toBeGreaterThanOrEqual(0);
-    }
-  });
-
-  test("selfCheck passes against the bundled fixture", () => {
-    expect(selfCheck(FIXTURE).ok).toBe(true);
-    expect(typeof PARSER_VERSION).toBe("string");
-  });
-});
-
-describe("parseContext (2nd real render — 1M model, live variance)", () => {
-  const r = parseContext(FIXTURE2);
-  test("ok", () => {
-    expect(r.ok).toBe(true);
-  });
-  test("all 7 categories parse despite leading-junk on System prompt", () => {
-    const names = r.value!.context.categories.map((c) => c.name.toLowerCase().replace(/\s+/g, ""));
-    for (const want of [
-      "systemprompt",
-      "systemtools",
-      "mcptools",
-      "customagents",
-      "skills",
-      "messages",
-      "freespace",
-    ]) {
-      expect(names).toContain(want);
-    }
-  });
-  test("model is NOT a slash-command (claude-api bug)", () => {
-    expect(r.value!.context.model).not.toBe("claude-api");
-    expect(r.value!.context.model.startsWith("/")).toBe(false);
-  });
-  test("1M max tokens parsed", () => {
-    expect(r.value!.context.maxTokens).toBe(1000000);
-  });
-  test("commands still parse (70+)", () => {
-    expect(r.value!.commands.length).toBeGreaterThan(50);
+  test("MCP tools must NOT leak into commands (section classification)", () => {
     expect(r.value!.commands.every((c) => !c.name.startsWith("mcp__"))).toBe(true);
   });
-  test("selfCheck passes on fixture 2", () => {
-    expect(selfCheck(FIXTURE2).ok).toBe(true);
+
+  test("command token forms (k-suffix, ~N, <N) never produce NaN or negatives", () => {
+    for (const c of r.value!.commands) {
+      if (c.tokens !== undefined) {
+        expect(Number.isNaN(c.tokens)).toBe(false);
+        expect(c.tokens).toBeGreaterThanOrEqual(0);
+      }
+    }
+  });
+
+  test("selfCheck passes on the sample", () => {
+    expect(selfCheck(SELF_CHECK_SAMPLE).ok).toBe(true);
+    expect(typeof PARSER_VERSION).toBe("string");
   });
 });
 
@@ -112,6 +99,12 @@ describe("parseContext degradation", () => {
     const r = parseContext("37.6k/200k tokens (19%)\n???garbage???");
     expect(r.ok).toBe(true);
     expect(r.value!.context.totalTokens).toBe(37600);
+  });
+
+  test("a 1M-context gauge parses (model windows vary per account)", () => {
+    const r = parseContext("26.3k/1M tokens (3%)");
+    expect(r.ok).toBe(true);
+    expect(r.value!.context.maxTokens).toBe(1000000);
   });
 });
 
@@ -143,10 +136,6 @@ describe("selfCheck strictness (drift detection)", () => {
       "41.9k/200k tokens (21%)\nSystemprompt:6.2ktokens(3.1%)\nSystemtools:22ktokens(11%)\nMCPtools:5.1ktokens(2.5%)\nCustomagents:1.5ktokens(0.7%)\nSkills:5.6ktokens(2.8%)\nMessages:1.6ktokens(0.8%)\nFreespace:158.1k(79%)";
     expect(selfCheck(partial).ok).toBe(false);
     expect(selfCheck(partial).warnings.length).toBeGreaterThan(0);
-  });
-  test("still passes on the real fixture", () => {
-    // (FIXTURE already imported at top of file)
-    expect(selfCheck(FIXTURE).ok).toBe(true);
   });
   test("runStartupSelfCheck: embedded sample is parser-valid (locks the startup canary)", () => {
     const r = runStartupSelfCheck();

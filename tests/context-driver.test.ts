@@ -1,16 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { contextPublishDecision, captureSince, driveContext, clearContextDriveState } from "../src/manager/context-driver.js";
+import { SELF_CHECK_SAMPLE } from "../src/agent/context-parser.js";
 
-const FIXTURE = readFileSync(join(import.meta.dir, "fixtures", "context-render.raw"), "utf8");
+// A synthetic render that parses. (Was a captured /context dump — removed
+// because a real render embeds the capturing machine's plugins and account.)
+const FIXTURE = SELF_CHECK_SAMPLE;
 
 describe("contextPublishDecision", () => {
   test("good render → parsed context + commands, no fallback", () => {
     const d = contextPublishDecision(FIXTURE, null);
     expect(d.context).not.toBeNull();
     expect(d.context!.maxTokens).toBe(200000);
-    expect(d.commands.length).toBeGreaterThan(10);
+    expect(d.commands.length).toBeGreaterThan(0);
     expect(d.usedFallback).toBe(false);
   });
   test("unparseable + usage → fallback gauge, no commands", () => {
@@ -50,12 +51,12 @@ describe("captureSince (trim-robust buffer diff)", () => {
 
 describe("driveContext anti-spam (cooldown serves cache, never re-drives the PTY)", () => {
   // Fake PTY deps: a buffer that's already idle (lastDataAt in the past) and
-  // returns the real fixture as its content so a drive parses successfully.
+  // returns the synthetic render as its content so a drive parses successfully.
   function makeDeps(writes: string[], published: Array<{ topic: string; payload: string }>) {
     return {
       writeInput: (s: string) => writes.push(s),
       // Idle (>IDLE_MS ago) and the buffer already "contains" the render so the
-      // post-inject capture yields the fixture.
+      // post-inject capture yields the render.
       getPtyState: (_id: string) => ({ buf: FIXTURE, lastDataAt: Date.now() - 5000 }),
       getLastUsage: (_id: string) => undefined,
       publish: (topic: string, payload: string) => published.push({ topic, payload }),
