@@ -12,11 +12,18 @@ import {
   updateChatMessageStatus,
   getToolUseByCorrelationId,
   getPromptCardIdByToolUseId,
+  getToolResultIdByToolUseId,
+  getPromptCardByToolUseId,
   getChatMessages,
+  getSession,
 } from "../db/queries.js";
 import { logger } from "../shared/logger.js";
 import { normalizeSdkEnvelope } from "./message-normalizer.js";
 import { rowToNormalizedMessage } from "./chat-message-projection.js";
+import { ptyRegistry, cardAnswerToKeystrokes, getPtyState } from "./pty-spawn.js";
+import { buildPromptDelivery } from "./pty-input.js";
+import { withPtyLock } from "./pty-lock.js";
+import { driveContext, getLastUsage, recordFetchTapUsage } from "./context-driver.js";
 import type {
   EnvelopeSubtopic,
   NormalizedMessage,
@@ -96,6 +103,54 @@ export function setupManagerMQTTHandler(
     const subtopic = extractSubtopic(topic);
     if (!sessionId || !subtopic) return;
 
+    // PTY byte channel (pty-spawned mode). pty-in is RAW bytes (not JSON), so
+    // it must be handled before the JSON.parse below. Both write to the owned
+    // PTY handle in ptyRegistry.
+    if (subtopic === "pty-in") {
+      const handle = ptyRegistry.get(sessionId);
+      if (handle) handle.writeInput(payload.toString("binary"));
+      return;
+    }
+    if (subtopic === "pty-resize") {
+      const handle = ptyRegistry.get(sessionId);
+      if (handle) {
+        try {
+          const { cols, rows } = JSON.parse(payload.toString());
+          if (Number.isFinite(cols) && Number.isFinite(rows)) handle.resize(cols, rows);
+        } catch {
+          /* ignore malformed resize */
+        }
+      }
+      return;
+    }
+
+    // context_request (pty-spawned only). The body may be JSON ("{}") or empty,
+    // so handle it before JSON.parse below. For pty-spawned sessions the manager
+    // drives /context in the owned PTY; for every other control_mode the
+    // sdk-wrapper consumes context_request on its own broker connection, so the
+    // manager must NOT touch it (the control_mode guard keeps the paths disjoint).
+    if (subtopic === "context_request") {
+      const session = getSession(db, sessionId);
+      logger.info(
+        "context-driver",
+        `[${sessionId.slice(0, 8)}] context_request received: control_mode=${session?.control_mode} hasHandle=${ptyRegistry.has(sessionId)}`,
+      );
+      if (session?.control_mode === "pty-spawned") {
+        const handle = ptyRegistry.get(sessionId);
+        if (handle) {
+          // Fire-and-forget; driveContext never throws into the caller.
+          void driveContext(sessionId, {
+            writeInput: (s) => handle.writeInput(s),
+            getPtyState,
+            getLastUsage,
+            publish: (t, p) => mqttClient.publish(t, p),
+            topicFor: (sid) => ({ context: topics(sid).context, commands: topics(sid).commands }),
+          });
+        }
+      }
+      return;
+    }
+
     // Empty payload on `hello` is a wrapper signalling end-of-session
     // (clearing its retained value). Nothing to record.
     if (subtopic === "hello" && payload.length === 0) return;
@@ -129,9 +184,58 @@ export function handleEnvelope(
     if (!mqttClient || messages.length === 0) return;
     mqttClient.publish(topics(sid).chatMessages, JSON.stringify(messages));
   };
+
+  // pty-spawned: translate the user's answer into keystrokes for claude's
+  // native Ink prompt and write them to the owned PTY. No-op for other control
+  // modes (the wrapper handles those). claude's prompt is already rendered and
+  // waiting by the time the user answers, so we write immediately (no
+  // wait-for-ready). On unmappable answers we log and do nothing — claude stays
+  // waiting and the user can fall back to the terminal escape hatch.
+  const drivePtyAnswer = (
+    toolUseId: unknown,
+    response: { answer?: unknown; decision?: unknown },
+  ): void => {
+    if (typeof toolUseId !== "string" || !toolUseId) return;
+    const session = getSession(db, sessionId);
+    if (session?.control_mode !== "pty-spawned") return;
+    const card = getPromptCardByToolUseId(db, sessionId, toolUseId);
+    if (!card) return;
+    const keys = cardAnswerToKeystrokes(card, response);
+    if (keys == null) {
+      logger.warn(
+        "mqtt-handler",
+        `[${sessionId.slice(0, 8)}] pty answer could not be mapped to keystrokes (card.kind=${card.kind})`,
+      );
+      return;
+    }
+    const handle = ptyRegistry.get(sessionId);
+    if (handle) {
+      // Serialized: card-answer keystrokes must not interleave with a chat
+      // paste or an in-flight /context drive on the same PTY.
+      void withPtyLock(sessionId, async () => {
+        handle.writeInput(keys);
+      });
+      logger.info(
+        "mqtt-handler",
+        `[${sessionId.slice(0, 8)}] pty answer → ${JSON.stringify(keys)} for ${toolUseId}`,
+      );
+    }
+  };
   // ── Side-effect-only subtopics ─────────────────────────────────────────
 
   if (subtopic === "status") {
+    // `killed` is a terminal, user-initiated status. After handleKill writes it,
+    // the dying wrapper/pty still publishes its own {status:"completed"} on exit,
+    // which would silently stomp the kill. Refuse to overwrite a terminal killed
+    // row (mirrors the pty exit-handler guard in pty-spawn.ts).
+    const current = getSession(db, sessionId);
+    if (current?.status === "killed" && data.status !== "killed") {
+      logger.info(
+        "mqtt-handler",
+        `[${sessionId.slice(0, 8)}] ignoring status → ${data.status} (row already terminal 'killed')`,
+      );
+      return;
+    }
     logger.info("mqtt-handler", `[${sessionId.slice(0, 8)}] status → ${data.status}${data.error ? ` (${data.error})` : ""}`);
     updateSessionStatus(db, sessionId, data.status);
     if (data.status === "completed") callbacks.onSessionComplete?.(sessionId, data);
@@ -142,6 +246,35 @@ export function handleEnvelope(
   if (subtopic === "cost") {
     logger.debug("mqtt-handler", `[${sessionId.slice(0, 8)}] cost: $${data.cumulative_cost_usd?.toFixed(4) ?? "?"}`);
     updateSessionCost(db, sessionId, data.cumulative_cost_usd);
+    return;
+  }
+
+  if (subtopic === "interrupt") {
+    // Only the sdk-wrapper consumes the interrupt topic itself; for a
+    // pty-spawned session the manager must deliver it — Esc interrupts the
+    // interactive claude's in-flight generation. Without this branch the
+    // frontend's Stop button was a silent no-op for pty sessions.
+    const session = getSession(db, sessionId);
+    if (session?.control_mode === "pty-spawned") {
+      const handle = ptyRegistry.get(sessionId);
+      if (handle) {
+        void withPtyLock(sessionId, async () => {
+          handle.writeInput("\x1b");
+        });
+        logger.info("mqtt-handler", `[${sessionId.slice(0, 8)}] pty interrupt → Esc`);
+        // Synthesize a turn-end result. If the interrupt lands while claude is
+        // running a local tool, the tapped stream ended with stop_reason
+        // "tool_use" (no result emitted) and the CLI never issues the follow-up
+        // request — so NO turn-end signal is ever produced and the frontend's
+        // busy/Stop state would stick forever. Publishing a result on the output
+        // topic (the same feed the web bridge forwards to the browser) clears it.
+        // Harmless if a real result also arrives — the frontend just re-clears.
+        mqttClient?.publish(
+          topics(sessionId).output,
+          JSON.stringify({ type: "result", subtype: "interrupted" }),
+        );
+      }
+    }
     return;
   }
 
@@ -179,12 +312,53 @@ export function handleEnvelope(
         { kind: "user", id: String(dbId), text, timestamp: Date.now() },
       ]);
     }
+
+    // pty-spawned: the prompt typed in the vakka chat box must be written to
+    // the real claude's PTY stdin (there is no wrapper to consume `input`).
+    // The HTTP handler already persisted the user row via
+    // persistAndBroadcastUserText, so we only drive the PTY here (no re-insert).
+    // source "rc-attached"/"rc-attached-user" are RC paths and handled above.
+    // Images are not supported into a PTY (the real claude CLI takes text); they
+    // are silently ignored for pty-spawned in v1 — the text still goes through.
+    if (typeof data?.text === "string" && data?.source !== "rc-attached" && data?.source !== "rc-attached-user") {
+      const session = getSession(db, sessionId);
+      if (session?.control_mode === "pty-spawned") {
+        const handle = ptyRegistry.get(sessionId);
+        if (handle) {
+          // Newer claude enables bracketed-paste + paste-burst detection: a
+          // glued `text\r` is absorbed as a paste and never submits (the prompt
+          // sticks in the input box). Deliver as an explicit bracketed paste,
+          // let it settle, then send Enter SEPARATELY to submit.
+          //
+          // The whole paste→settle→submit sequence holds the per-session PTY
+          // lock: without it, a second message arriving inside the settle
+          // window (or a concurrent /context drive / card answer) interleaves
+          // keystrokes and claude receives a glued/corrupted prompt.
+          const { paste, submit } = buildPromptDelivery(data.text);
+          void withPtyLock(sessionId, async () => {
+            handle.writeInput(paste);
+            await new Promise((r) => setTimeout(r, 60));
+            handle.writeInput(submit);
+          });
+          logger.info("mqtt-handler", `[${sessionId.slice(0, 8)}] pty input → ${data.text.length} chars (bracketed paste + submit)`);
+        }
+      }
+    }
+
     updateSessionActivity(db, sessionId);
     return;
   }
 
   // ── output: handle init/result side-effects, then normalize ────────────
   if (subtopic === "output") {
+    // Capture the most recent fetch-tap usage (assembled assistant envelope
+    // carries message.usage + message.model) so the /context fallback gauge has
+    // a token figure when the render can't be parsed. Defensive: records only
+    // when usage.input_tokens is present. Gated to OWNED pty sessions
+    // (ptyRegistry): only they drive /context, and only their exit clears the
+    // map — recording for every wrapper/RC/external session would leak one
+    // never-freed entry per session for the manager's lifetime.
+    if (ptyRegistry.has(sessionId)) recordFetchTapUsage(sessionId, data);
     const outputType = data?.type;
     if (outputType === "system" && data?.subtype === "init" && typeof data?.session_id === "string") {
       updateSessionSdkId(db, sessionId, data.session_id);
@@ -237,6 +411,17 @@ export function handleEnvelope(
           continue;
         }
       }
+      // tool_result rows dedupe by tool_use_id too: on `claude --resume` the pty
+      // preload restarts with an empty seen-set and the first request body carries
+      // the full prior transcript, so every historical tool_result gets re-mirrored.
+      // Re-broadcast the existing row's id (frontend upserts) instead of inserting.
+      if (m.kind === "tool_result" && m.toolUseId) {
+        const existingId = getToolResultIdByToolUseId(db, sessionId, m.toolUseId);
+        if (existingId != null) {
+          persisted.push({ ...m, id: String(existingId) });
+          continue;
+        }
+      }
       const dbId = insertChatMessage(db, m, sessionId);
       persisted.push({ ...m, id: String(dbId) });
     }
@@ -281,6 +466,7 @@ export function handleEnvelope(
         rebroadcastById(db, sessionId, updatedId, broadcastChatMessages);
       }
     }
+    drivePtyAnswer(toolUseId, { decision });
     return;
   }
 
@@ -325,6 +511,7 @@ export function handleEnvelope(
         `[${sessionId.slice(0, 8)}] question response NOT persisted (questionId=${questionId ?? "∅"} toolUseId=${toolUseId ?? "∅"}) — row will reappear on refresh`,
       );
     }
+    drivePtyAnswer(toolUseId, { answer });
     return;
   }
 }

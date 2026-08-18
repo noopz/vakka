@@ -1,0 +1,140 @@
+/* Background-agent / background-bash task tree (snoop view). */
+.bgtask-panel {
+  margin: 12px 0;
+  border: 1px solid var(--border, #2a2a2a);
+  border-radius: 6px;
+}
+.bgtask-panel-head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 10px;
+  cursor: pointer;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: none;
+  color: inherit;
+}
+.bgtask-panel-title {
+  font-weight: 600;
+}
+.bgtask-panel-count {
+  color: var(--text-secondary, #888);
+  font-size: 12px;
+}
+.bgtask-panel-list {
+  padding: 4px 8px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  /* A long turn can spawn dozens of tasks; cap the list so it scrolls
+     internally instead of blowing out the page layout (which left the whole
+     view unscrollable). */
+  max-height: min(42vh, 380px);
+  overflow-y: auto;
+}
+.bgtask-header {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 5px 6px;
+  cursor: pointer;
+  font-size: 13px;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: none;
+  color: inherit;
+}
+.bgtask-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+.bgtask-dot.running {
+  background: var(--amber, #d8a200);
+}
+.bgtask-dot.done {
+  background: var(--running, #4ec9b0);
+}
+.bgtask-dot.failed {
+  background: var(--danger, #ef4444);
+}
+.bgtask-kind {
+  color: var(--text-secondary, #888);
+  text-transform: uppercase;
+  font-size: 10px;
+}
+.bgtask-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bgtask-usage {
+  color: var(--text-secondary, #888);
+  font-size: 11px;
+}
+.bgtask-body {
+  padding: 6px 10px;
+  border-left: 2px solid var(--border, #2a2a2a);
+  margin-left: 6px;
+}
+.bgtask-summary {
+  color: var(--text-secondary, #aaa);
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+.bgtask-loading {
+  color: var(--text-secondary, #888);
+  font-size: 12px;
+}
+.bgtask-bash-output {
+  white-space: pre-wrap;
+  font-size: 12px;
+  max-height: 320px;
+  overflow: auto;
+}
+
+/* Pending input-queue messages (typed-while-busy, not yet delivered). */
+.queued-msgs {
+  margin: 8px 0 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.queued-msgs-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--amber, #d8a200);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.queued-msgs-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--amber, #d8a200);
+  animation: queued-pulse 1.6s ease-in-out infinite;
+}
+@keyframes queued-pulse {
+  0%, 100% { opacity: 0.4; }
+  50% { opacity: 1; }
+}
+.queued-msg {
+  align-self: flex-end;
+  max-width: 80%;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px dashed var(--amber, #d8a200);
+  background: color-mix(in srgb, var(--amber, #d8a200) 8%, transparent);
+  color: var(--fg-1, #ccc);
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 14px;
+  opacity: 0.85;
+}

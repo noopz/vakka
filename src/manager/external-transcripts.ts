@@ -14,6 +14,9 @@ import type { FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { projectKeyForCwd } from "./project-key.js";
+import { listLiveProcesses, type LiveProcess } from "./live-processes.js";
+import { parseJsonLines } from "../shared/jsonl.js";
+import { UUID_RE } from "../shared/uuid.js";
 
 export interface PendingToolUse {
   /** Tool name as written in the assistant block (Bash, Edit, …). */
@@ -56,10 +59,15 @@ const previewCache = new Map<string, CacheEntry>();
 
 const TAIL_INITIAL_BYTES = 64 * 1024;
 const TAIL_MAX_BYTES = 4 * 1024 * 1024;
-const LIVE_THRESHOLD_MS = 60_000;
+// mtime-based liveness FALLBACK window. Widened well past 60s because a busy
+// session (long turn, or waiting on background agents that write to their own
+// transcript files) leaves the parent transcript quiet for minutes while still
+// very much alive. The authoritative signal is a matching live claude PROCESS
+// (see liveProcesses below); this mtime window only catches sessions whose
+// process we can't match (e.g. manifest missing) but which were just active.
+const LIVE_MTIME_FALLBACK_MS = 10 * 60_000;
 const DEFAULT_LIMIT = 10;
 const DEFAULT_MAX_AGE_DAYS = 30;
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export interface ListOptions {
   limit?: number;
@@ -67,7 +75,14 @@ export interface ListOptions {
   now?: number;
   /** Override `~/.claude/projects` for testing. */
   projectsRoot?: string;
+  /** Live claude processes (test seam). Defaults to listLiveProcesses(). */
+  liveProcesses?: LiveProcess[];
 }
+
+// Canonical implementations live in shared/paths (also used by live-view and
+// the frontend routes); re-exported here so existing imports keep working.
+export { samePath, cwdUnderProject } from "../shared/paths.js";
+import { cwdUnderProject as _cwdUnderProject } from "../shared/paths.js";
 
 export async function listExternalCandidates(
   projectPath: string,
@@ -77,6 +92,13 @@ export async function listExternalCandidates(
   const maxAgeDays = opts.maxAgeDays ?? DEFAULT_MAX_AGE_DAYS;
   const now = opts.now ?? Date.now();
   const cutoffMs = now - maxAgeDays * 24 * 60 * 60 * 1000;
+
+  // Authoritative liveness: a candidate is live if a running claude process is
+  // attached to its session id. (mtime is only a fallback — see below.)
+  const liveProcs = opts.liveProcesses ?? listLiveProcesses();
+  const liveSdkIds = new Set(
+    liveProcs.map((p) => p.sdk_session_id).filter((id): id is string => typeof id === "string"),
+  );
 
   const projectsRoot = opts.projectsRoot ?? join(homedir(), ".claude/projects");
   const projectKey = projectKeyForCwd(projectPath);
@@ -115,9 +137,9 @@ export async function listExternalCandidates(
     if (!UUID_RE.test(stem)) continue; // not an SDK session file
     const preview = await getOrLoadPreview(s.full, s.mtimeMs);
     if (!preview) continue;
-    if (preview.cwd && preview.cwd !== projectPath) {
+    if (preview.cwd && !_cwdUnderProject(preview.cwd, projectPath)) {
       console.warn(
-        `[external-transcripts] skip ${s.full}: cwd mismatch ${preview.cwd} vs ${projectPath}`,
+        `[external-transcripts] skip ${s.full}: cwd ${preview.cwd} not under ${projectPath}`,
       );
       continue;
     }
@@ -126,7 +148,10 @@ export async function listExternalCandidates(
       file_path: s.full,
       file_size: s.size,
       mtime: new Date(s.mtimeMs).toISOString(),
-      live: now - s.mtimeMs < LIVE_THRESHOLD_MS,
+      // Live if a running claude process owns this session (authoritative,
+      // survives long quiet turns) OR the transcript was written very recently
+      // (fallback for sessions whose process we can't match by id).
+      live: liveSdkIds.has(stem) || now - s.mtimeMs < LIVE_MTIME_FALLBACK_MS,
       message_count: preview.message_count,
       last_user_text: preview.last_user_text,
       last_assistant_text: preview.last_assistant_text,
@@ -154,6 +179,7 @@ interface ParsedRecord {
   type?: string;
   cwd?: string;
   slug?: string;
+  isMeta?: boolean;
   message?: { content?: unknown };
   [k: string]: unknown;
 }
@@ -191,16 +217,23 @@ async function readPreview(filePath: string): Promise<CacheEntry["preview"]> {
       return null;
     }
 
-    const lastUser = findLast(lines, (r) => r.type === "user");
-    const lastAssistant = findLast(lines, (r) => r.type === "assistant");
+    // CC writes the rendered output of slash commands (e.g. /context), skill
+    // injections, and local-command caveats as synthetic user records flagged
+    // isMeta:true. They are not real conversation turns — selecting one as
+    // last_user_text surfaces "## Context Usage…" garbage in the preview. Drop
+    // them from the content selectors. (cwd/slug still come from the full line
+    // set below — those fields live on attachment/system records, not turns.)
+    const msgLines = lines.filter((r) => r.isMeta !== true);
+    const lastUser = findLast(msgLines, (r) => r.type === "user");
+    const lastAssistant = findLast(msgLines, (r) => r.type === "assistant");
     const cwd = findLast(lines, (r) => typeof r.cwd === "string")?.cwd ?? null;
     const slug = findLast(lines, (r) => typeof r.slug === "string")?.slug ?? null;
 
     return {
       last_user_text: extractUserText(lastUser),
       last_assistant_text: extractAssistantText(lastAssistant),
-      pending_tool_use: extractPendingToolUse(lines),
-      message_count: coversWholeFile ? lines.length : null,
+      pending_tool_use: extractPendingToolUse(msgLines),
+      message_count: coversWholeFile ? msgLines.length : null,
       cwd,
       slug,
     };
@@ -210,19 +243,6 @@ async function readPreview(filePath: string): Promise<CacheEntry["preview"]> {
   } finally {
     await fh?.close();
   }
-}
-
-function parseJsonLines(text: string): ParsedRecord[] {
-  const out: ParsedRecord[] = [];
-  for (const line of text.split("\n")) {
-    if (!line) continue;
-    try {
-      out.push(JSON.parse(line));
-    } catch {
-      // skip malformed line
-    }
-  }
-  return out;
 }
 
 function hasUserAssistantPair(lines: ParsedRecord[]): boolean {
@@ -263,8 +283,10 @@ function extractUserText(rec: ParsedRecord | undefined): string | null {
 // CC wraps slash commands like `/clear` as
 //   <command-name>/clear</command-name> <command-message>clear</command-message> <command-args></command-args>
 // Collapse that to just the command name. Other XML-ish wrappers
-// (system-reminder, etc.) get stripped to their text content.
-function cleanUserText(raw: string): string | null {
+// (system-reminder, etc.) get stripped to their text content. Exported so
+// other preview producers (subagent-reader task prompts) apply the SAME
+// cleaning instead of drifting.
+export function cleanUserText(raw: string): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
   if (/^<local-command-caveat>/i.test(trimmed)) return null;

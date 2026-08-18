@@ -72,6 +72,8 @@ function AdoptProjectModal({
   };
 
   return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: click-outside-to-dismiss backdrop; the modal itself holds the focusable controls.
+    // biome-ignore lint/a11y/useKeyWithClickEvents: backdrop is a mouse-only dismiss affordance, not a keyboard target.
     <div
       class="modal-overlay"
       onClick={(e) => {
@@ -107,7 +109,7 @@ function LiveCard({ row }: { row: LiveSessionView }) {
   const nav = useNav();
   const [showAdopt, setShowAdopt] = useState(false);
   const onClick = () => {
-    if (row.transport === "wrapper" && row.slug && row.vakka_session_id) {
+    if ((row.transport === "wrapper" || row.transport === "pty") && row.slug && row.vakka_session_id) {
       nav.goSession(row.slug, row.vakka_session_id);
       return;
     }
@@ -130,7 +132,7 @@ function LiveCard({ row }: { row: LiveSessionView }) {
     }
   };
 
-  const badgeKind = row.transport === "wrapper" ? "vk" : "cli";
+  const badgeKind = row.transport === "wrapper" || row.transport === "pty" ? "vk" : "cli";
 
   return (
     <>

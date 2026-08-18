@@ -21,8 +21,11 @@ import {
   setPinned,
 } from "../services/api.js";
 import type { ProjectSession } from "../services/api.js";
+import { fetchAgentGraphSummary } from "../services/api.js";
+import type { AgentGraphSummary } from "../../shared/agent-graph-summary.js";
 import { wsManager } from "../services/websocket-manager.js";
 import { Clickable } from "../components/clickable.js";
+import { SwarmChip } from "../components/swarm-chip.js";
 import { isDemoMode, redactSlug, redactId } from "../utils/demo-mode.js";
 import { DevicePanel } from "../components/device-panel.js";
 import { DebugPanel } from "../components/debug-panel.js";
@@ -66,12 +69,12 @@ function ProjectPickerModal({
     return bTime - aTime;
   });
 
-  const handlePickProject = async (path: string) => {
+  const handleProjectPick = async (path: string) => {
     if (creating) return;
     setCreating(path);
     setError("");
     try {
-      const session = await createSession(path, "opus", undefined, undefined, "rc-spawned");
+      const session = await createSession(path, "opus", undefined, undefined, "pty-spawned");
       onCreated(session);
     } catch (err: any) {
       setError(err.message || "Failed to create session");
@@ -109,14 +112,14 @@ function ProjectPickerModal({
   };
 
   const selectCurrent = () => {
-    if (browsePath) handlePickProject(browsePath);
+    if (browsePath) handleProjectPick(browsePath);
   };
 
   const handleManualSubmit = (e: Event) => {
     e.preventDefault();
     const trimmed = manualPath.trim();
     if (!trimmed) return;
-    handlePickProject(trimmed);
+    handleProjectPick(trimmed);
   };
 
   return (
@@ -153,7 +156,7 @@ function ProjectPickerModal({
                   <Clickable
                     key={p.path}
                     class={`project-picker-item${creating === p.path ? " creating" : ""}`}
-                    onClick={() => handlePickProject(p.path)}
+                    onClick={() => handleProjectPick(p.path)}
                   >
                     <div class="project-picker-name">{p.name}</div>
                     <div class="project-picker-meta">
@@ -270,6 +273,37 @@ interface LiveRow {
   thinking: boolean;
   pendingCount: number;
   isCurrent: boolean;
+  // For the lazy SwarmChip (needs both to hit /agent-graph/summary + open the
+  // Agents route). Null when the live feed can't resolve an sdk id (some RC rows).
+  sdkId: string | null;
+  projectPath: string | null;
+}
+
+// Lazily fetch a session's swarm summary and render the chip. Cheaper than the
+// full graph, one fetch per visible session with an sdk id — the chip itself
+// hides unless the summary reports a run.
+function SessionSwarmChip({
+  sdkId,
+  projectPath,
+  onOpen,
+}: {
+  sdkId: string;
+  projectPath: string;
+  onOpen: () => void;
+}) {
+  const [summary, setSummary] = useState<AgentGraphSummary | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    fetchAgentGraphSummary(sdkId, projectPath)
+      .then((s) => {
+        if (!cancelled) setSummary(s);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [sdkId, projectPath]);
+  return <SwarmChip variant="list" summary={summary} onOpen={onOpen} />;
 }
 
 // ---------------------------------------------------------------------------
@@ -388,8 +422,10 @@ export function SessionList({
           thinking: false,
           pendingCount: pendingActions.value.get(cseId) ?? 0,
           isCurrent: false,
+          sdkId: r.sdk_session_id,
+          projectPath: r.project_path ?? r.cwd,
         });
-      } else if (r.transport === "wrapper") {
+      } else if (r.transport === "wrapper" || r.transport === "pty") {
         const sid = r.vakka_session_id;
         if (!sid) continue;
         const slug = r.slug;
@@ -408,6 +444,8 @@ export function SessionList({
           thinking: false,
           pendingCount: pendingActions.value.get(sid) ?? 0,
           isCurrent: currentSessionId.value === sid,
+          sdkId: r.sdk_session_id,
+          projectPath: r.project_path ?? r.cwd,
         });
       } else {
         const slug = r.slug;
@@ -428,6 +466,8 @@ export function SessionList({
           thinking: false,
           pendingCount: sdkId ? pendingActions.value.get(sdkId) ?? 0 : 0,
           isCurrent: false,
+          sdkId,
+          projectPath: r.project_path ?? r.cwd,
         });
       }
     }
@@ -600,6 +640,15 @@ export function SessionList({
           {!row.thinking && " "}
           {row.verb}
         </div>
+        {row.sdkId && row.projectPath && (
+          <SessionSwarmChip
+            sdkId={row.sdkId}
+            projectPath={row.projectPath}
+            onOpen={() => {
+              if (row.sdkId) nav.goAgents(row.sdkId);
+            }}
+          />
+        )}
       </Clickable>
     );
   };

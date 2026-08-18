@@ -19,6 +19,15 @@ export function topics(sessionId: string) {
     hello: `${base}/hello`,
     mode: `${base}/mode`,
     chatMessages: `${base}/chat_messages`,
+    ptyIn: `${base}/pty-in`,
+    ptyOut: `${base}/pty-out`,
+    ptyResize: `${base}/pty-resize`,
+    // Loaded slash-command list, parsed from the binary's /context render
+    // (pty-spawned). Manager produces it; the web WS forwards it to the browser.
+    commands: `${base}/commands`,
+    // Live agent-graph snapshots. The web process's agent-graph watcher publishes
+    // here on artifact change; websocket.ts fans it out to subscribed clients.
+    agentGraph: `${base}/agent-graph`,
   };
 }
 
@@ -35,6 +44,13 @@ export const managerTopics = {
   interrupt: "vakka/sessions/+/interrupt",
   context: "vakka/sessions/+/context",
   hello: "vakka/sessions/+/hello",
+  ptyIn: "vakka/sessions/+/pty-in",
+  ptyResize: "vakka/sessions/+/pty-resize",
+  // context_request: the manager intercepts this only for pty-spawned sessions
+  // (driving /context in the owned PTY). The sdk-wrapper subscribes to the same
+  // topic on its own broker connection and handles its own sessions — the
+  // manager's control_mode guard keeps the two paths disjoint.
+  contextRequest: "vakka/sessions/+/context_request",
 };
 
 // Command topics

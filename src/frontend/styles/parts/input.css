@@ -119,11 +119,14 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
   margin-bottom: 8px;
-  overflow: hidden;
+  /* Cap height and scroll: the command list can be long (~80 entries). */
+  max-height: min(320px, 45vh);
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .slash-item {
-  padding: 8px 12px;
+  padding: 5px 12px;
   cursor: pointer;
   display: flex;
   align-items: center;

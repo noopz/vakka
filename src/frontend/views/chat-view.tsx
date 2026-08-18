@@ -21,6 +21,7 @@ import {
   previewSession,
   previewLookupSettled,
   projects,
+  slashCommands,
 } from "../signals/index.js";
 import { fetchMessages, fetchContextUsage, sendMessage, setPermissionMode, restartSession, killSession, interruptSession, fetchSessions, restartManager, createSession, fetchTranscript, fetchMessageCount } from "../services/api.js";
 import { useNav } from "../routes/nav.js";
@@ -34,6 +35,13 @@ import { PlanProposalCard } from "../components/plan-proposal-card.js";
 import { ContextPanel } from "../components/context-panel.js";
 import { RichInput } from "../components/rich-input.js";
 import { ToolResultBlock } from "../components/tool-result-block.js";
+import { BackgroundTasksPanel } from "../components/background-tasks-panel.js";
+import { QueuedMessages } from "../components/queued-messages.js";
+import { buildToolInputMap } from "../utils/tool-pairing.js";
+import { useBackgroundTasks } from "../hooks/use-background-tasks.js";
+import { useAgentGraph } from "../hooks/use-agent-graph.js";
+import { SwarmChip } from "../components/swarm-chip.js";
+import { summarizeGraph } from "../../shared/agent-graph-summary.js";
 import type { Message } from "../types.js";
 import type { NormalizedMessage } from "../../shared/message-types.js";
 import { formatRelative } from "../utils/time.js";
@@ -174,6 +182,12 @@ function PreviewView({ preview }: PreviewViewProps) {
   const isLive = c.live;
   const isExternal = c.origin === "external";
   const PAGE_SIZE = 200;
+  // Background-task tree + queued-input poll (shared with ChatView).
+  const { bgTasks, turnInFlight, queuedMsgs } = useBackgroundTasks(
+    c.sdk_session_id,
+    preview.project_path,
+    { live: isLive },
+  );
 
   // Initial load + live-tail polling. We pull only the tail page, so a
   // 10k-record transcript doesn't blow memory just to peek at the latest
@@ -216,7 +230,13 @@ function PreviewView({ preview }: PreviewViewProps) {
     // Live append: poll just for records appended past `endIndex.value`.
     // Cheap change-detection via `total` — skip the parse if no growth.
     const pollTail = () => {
-      if (typeof document !== "undefined" && !document.hasFocus()) return;
+      // Skip polling only when the TAB is actually hidden (backgrounded /
+      // minimized), not merely unfocused. document.hasFocus() returns false
+      // whenever ANY other application has focus — so a snoop view sitting
+      // visibly side-by-side with the CLI terminal would silently stop
+      // refreshing the moment the user clicked the terminal. visibilityState
+      // is the correct "is this tab actually showing" signal.
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       fetchTranscript(c.sdk_session_id, preview.project_path, {
         before: undefined,
         limit: Math.max(PAGE_SIZE, 1),
@@ -332,7 +352,7 @@ function PreviewView({ preview }: PreviewViewProps) {
     try {
       const resumeFrom = c.origin === "vakka" ? c.vakka_session_id ?? undefined : undefined;
       const resumeFromExternal = c.origin === "external" ? c.sdk_session_id : undefined;
-      const res = await createSession(preview.project_path, undefined, resumeFrom, resumeFromExternal, "rc-spawned");
+      const res = await createSession(preview.project_path, undefined, resumeFrom, resumeFromExternal, "pty-spawned");
       const newId = res.sessionId ?? res.id;
       if (!newId) {
         committing.value = false;
@@ -364,6 +384,10 @@ function PreviewView({ preview }: PreviewViewProps) {
     preview.project_path;
   const projectName = _demoPv ? redactSlug(_rawProjectName) : _rawProjectName;
 
+  // O(n) once per render — tool_result rows pair against this instead of a
+  // per-row linear .find (O(n²) on every 2s poll tick).
+  const previewToolInputs = buildToolInputMap(previewItems.value);
+
   return (
     <div class="main-panel preview-panel">
       <div class="chat-header preview-header">
@@ -389,6 +413,19 @@ function PreviewView({ preview }: PreviewViewProps) {
           Sending creates a fork — the original keeps going untouched.
         </div>
       )}
+
+      {turnInFlight.value && (
+        <div class="preview-banner inflight">
+          Turn in progress — Claude Code writes the transcript when the turn
+          completes. Background agents below update live.
+        </div>
+      )}
+
+      <BackgroundTasksPanel
+        tasks={bgTasks.value}
+        sdkId={c.sdk_session_id}
+        projectPath={preview.project_path}
+      />
 
       <TranscriptDepthBar
         loaded={
@@ -441,19 +478,25 @@ function PreviewView({ preview }: PreviewViewProps) {
                 // live and the result hasn't arrived yet, the call is silent
                 // (mirrors live ChatView's "thinking" gap).
                 return null;
-              case "tool_result":
+              case "tool_result": {
                 if (msg.toolName === "AskUserQuestion" || msg.toolName === "ExitPlanMode") {
                   return null;
                 }
+                // Pair with the originating tool_use so the expanded body can
+                // render the Edit/Write diff + Bash command — same as live
+                // ChatView. O(1) via the per-render map (a .find here was
+                // O(n²) across the whole list every 2s poll tick).
                 return (
                   <ToolResultBlock
                     key={msg.id}
                     toolName={msg.toolName}
                     toolSummary={msg.toolSummary}
+                    toolInput={previewToolInputs.get(msg.toolUseId) ?? null}
                     output={msg.output}
                     isError={msg.isError}
                   />
                 );
+              }
               case "system":
                 return (
                   <div key={msg.id} class="message system">
@@ -480,6 +523,7 @@ function PreviewView({ preview }: PreviewViewProps) {
                 return null;
             }
           })}
+        <QueuedMessages queued={queuedMsgs.value} />
         {isLive && !loading.value && (
           <div class="preview-live-indicator">
             <span class="live-dot" /> live · refreshing every 2s
@@ -572,6 +616,12 @@ export function ChatView() {
   const modeMenuRef = useRef<HTMLDivElement>(null);
   const agentBusy = useSignal(false);
   const busySinceMs = useSignal<number | null>(null);
+  // Newer claude splits ONE logical reply into several `end_turn` segments with
+  // multi-second thinking pauses between them. A turn-end `result` therefore
+  // isn't reliably "fully done" — clearing busy on it leaves a blank gap until
+  // the next segment streams. Defer the busy clear behind a grace timer that any
+  // fresh stream activity cancels; only a genuine end leaves it to fire.
+  const busyClearTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Latest pending tool_use (a tool_use row whose toolUseId has no matching
   // tool_result yet) drives the "running X" thinking-indicator label. Pure
@@ -727,6 +777,11 @@ export function ChatView() {
         return;
       }
 
+      if (raw.type === "commands") {
+        slashCommands.value = Array.isArray(raw.commands) ? raw.commands : [];
+        return;
+      }
+
       const subtopic: string = raw.subtopic ?? raw.type ?? "";
       // Unwrap MQTT payload — backend sends { type: "mqtt", sessionId, subtopic, data: <payload> }
       const payload = raw.data ?? raw;
@@ -741,9 +796,20 @@ export function ChatView() {
         // normally drive agentBusy. Derive busy from session status so the
         // thinking-indicator surfaces during RC turns.
         if (newStatus === "running") {
+          // Cancel any pending end-of-turn busy clear — a stale timer armed by
+          // the previous turn's `result` would otherwise fire mid-turn and kill
+          // the indicator (RC emits no stream_event to re-arm it).
+          if (busyClearTimer.current) {
+            clearTimeout(busyClearTimer.current);
+            busyClearTimer.current = null;
+          }
           if (!agentBusy.value) busySinceMs.value = Date.now();
           agentBusy.value = true;
         } else if (newStatus === "idle" || newStatus === "completed" || newStatus === "failed") {
+          if (busyClearTimer.current) {
+            clearTimeout(busyClearTimer.current);
+            busyClearTimer.current = null;
+          }
           agentBusy.value = false;
           busySinceMs.value = null;
         }
@@ -768,8 +834,28 @@ export function ChatView() {
       oldestLoadedId.value = null;
       hasOlderMessages.value = true;
       messageTotal.value = null;
+      if (busyClearTimer.current) {
+        clearTimeout(busyClearTimer.current);
+        busyClearTimer.current = null;
+      }
     };
   }, [sessionId]);
+
+  // Background-task tree + queued-input poll (shared with PreviewView). Keyed
+  // on the SDK session id (the jsonl uuid, distinct from the Vakka DB `id` in
+  // `sessionId`) so it (re)runs once the sdk id is resolved post-spawn — for
+  // pty-spawned sessions that comes from the ~/.claude/sessions manifest.
+  const sdkId = session?.sdk_session_id ?? null;
+  const sessionProjectPath = session?.project_path ?? null;
+  const { bgTasks, turnInFlight, queuedMsgs } = useBackgroundTasks(sdkId, sessionProjectPath);
+
+  // Live agent-graph → compact swarm rollup for the header strip. Same live
+  // WS-push + GET-seed source the Agents route uses; summarized via the shared
+  // pure helper so the chip and the server agree on the shape.
+  const agentGraph = useAgentGraph(sdkId, sessionProjectPath);
+  const swarmSummary = useComputed(() =>
+    agentGraph.value ? summarizeGraph(agentGraph.value) : null,
+  );
 
   // Load older messages on scroll-to-top
   async function loadOlderMessages() {
@@ -884,6 +970,12 @@ export function ChatView() {
     }
 
     if (data.type === "stream_event") {
+      // Fresh activity — cancel any pending end-of-turn busy clear (a new
+      // assistant segment is starting after an inter-segment pause).
+      if (busyClearTimer.current) {
+        clearTimeout(busyClearTimer.current);
+        busyClearTimer.current = null;
+      }
       if (!agentBusy.value) busySinceMs.value = Date.now();
       agentBusy.value = true;
       const event = data.event;
@@ -902,14 +994,23 @@ export function ChatView() {
     }
 
     if (data.type === "result") {
-      agentBusy.value = false;
-      busySinceMs.value = null;
+      // End of a turn SEGMENT. Clear the streaming bubble now (its text has been
+      // committed as an assistant row), but defer clearing busy: claude often
+      // continues with another segment after a short pause. A grace timer keeps
+      // the "thinking…" indicator up across that gap; fresh stream_event activity
+      // cancels it, and a genuine end lets it fire.
       streamingContent.value = "";
       streamingMessageId.value = null;
       cost.value = data.total_cost_usd ?? cost.value;
       if (data.subtype === "success") {
         sessionStatus.value = "running";
       }
+      if (busyClearTimer.current) clearTimeout(busyClearTimer.current);
+      busyClearTimer.current = setTimeout(() => {
+        agentBusy.value = false;
+        busySinceMs.value = null;
+        busyClearTimer.current = null;
+      }, 4000);
       return;
     }
 
@@ -1016,6 +1117,12 @@ export function ChatView() {
     // would have a uuid id that doesn't match the broadcast's DB id, so the
     // upsert reducer can't dedupe and the user sees two bubbles.
 
+    // A stale end-of-turn clear timer from the previous turn must not fire
+    // into this new turn.
+    if (busyClearTimer.current) {
+      clearTimeout(busyClearTimer.current);
+      busyClearTimer.current = null;
+    }
     agentBusy.value = true;
     busySinceMs.value = Date.now();
     // Backend may auto-resume a dead session in place (same id, new wrapper)
@@ -1072,7 +1179,10 @@ export function ChatView() {
     ask_always: "ask always",
   };
 
-  // Render messages
+  // Render messages. The tool-input map is rebuilt once per render (O(n)) —
+  // tool_result rows look up their originating tool_use's input in O(1)
+  // instead of a per-row linear .find (O(n²) on long transcripts).
+  const chatToolInputs = buildToolInputMap(messages.value);
   const renderMessage = (msg: Message) => {
     switch (msg.kind) {
       case "user":
@@ -1092,17 +1202,12 @@ export function ChatView() {
         if (msg.toolName === "AskUserQuestion" || msg.toolName === "ExitPlanMode") {
           return null;
         }
-        const pairedUse = messages.value.find(
-          (m) => m.kind === "tool_use" && m.toolUseId === msg.toolUseId,
-        );
-        const toolInput =
-          pairedUse && pairedUse.kind === "tool_use" ? pairedUse.toolInput : null;
         return (
           <ToolResultBlock
             key={msg.id}
             toolName={msg.toolName}
             toolSummary={msg.toolSummary}
-            toolInput={toolInput}
+            toolInput={chatToolInputs.get(msg.toolUseId) ?? null}
             output={msg.output}
             isError={msg.isError}
           />
@@ -1219,6 +1324,13 @@ export function ChatView() {
               ${cost.value < 0.01 ? cost.value.toFixed(3) : cost.value.toFixed(2)}
             </span>
           )}
+          <SwarmChip
+            variant="strip"
+            summary={swarmSummary.value}
+            onOpen={() => {
+              if (sdkId) nav.goAgents(sdkId);
+            }}
+          />
           <button
             class={`ch-pill auto-toggle${permissionMode.value === "auto" ? " is-on" : ""}`}
             onClick={() => setMode(permissionMode.value === "auto" ? "default" : "auto")}
@@ -1298,6 +1410,21 @@ export function ChatView() {
         {/* Context usage panel */}
         <ContextPanel />
 
+        {turnInFlight.value && (
+          <div class="preview-banner inflight">
+            Turn in progress — Claude Code writes the transcript when the turn
+            completes. Background agents below update live.
+          </div>
+        )}
+
+        {sdkId && sessionProjectPath && (
+          <BackgroundTasksPanel
+            tasks={bgTasks.value}
+            sdkId={sdkId}
+            projectPath={sessionProjectPath}
+          />
+        )}
+
         <TranscriptDepthBar
           loaded={messages.value.length}
           total={
@@ -1322,12 +1449,20 @@ export function ChatView() {
           )}
           {messages.value.map(renderMessage)}
           {streamingMessageId.value && <StreamingBlock />}
-          {agentBusy.value && !streamingMessageId.value && busySinceMs.value !== null && currentAction.value !== null && (
+          {/* Show the indicator whenever the agent is busy and not actively
+              streaming text. Newer claude emits a reply as several short
+              assistant blocks with thinking pauses between them; gating on a
+              pending tool (currentAction) left those gaps blank and made the UI
+              look frozen. ThinkingIndicator falls back to "thinking…" when there
+              is no specific action; the preload's end_turn `result` clears
+              agentBusy at true turn end so it never sticks. */}
+          {agentBusy.value && !streamingMessageId.value && busySinceMs.value !== null && (
             <ThinkingIndicator
               sinceMs={busySinceMs.value}
               action={currentAction.value}
             />
           )}
+          <QueuedMessages queued={queuedMsgs.value} />
           <div ref={bottomRef} />
         </div>
 
@@ -1335,10 +1470,7 @@ export function ChatView() {
         <RichInput
           onSend={(text, images) => handleSend(text, images)}
           onInterrupt={handleInterrupt}
-          isStreaming={
-            !!streamingMessageId.value ||
-            (agentBusy.value && currentAction.value !== null)
-          }
+          isStreaming={!!streamingMessageId.value || agentBusy.value}
           disabled={wsState.value !== "connected"}
           permissionLabel={modeLabels[permissionMode.value] ?? permissionMode.value}
         />

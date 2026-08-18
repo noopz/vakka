@@ -1,5 +1,8 @@
 import { getAuthHeader } from "./auth.js";
 import type { NormalizedMessage } from "../../shared/message-types.js";
+import type { BackgroundTask, QueuedMessage } from "../../shared/background-task-types.js";
+import type { AgentGraph } from "../../shared/agent-graph-types.js";
+import type { AgentGraphSummary } from "../../shared/agent-graph-summary.js";
 
 const BASE = "";
 
@@ -88,7 +91,7 @@ export interface LiveSessionViewApi {
   vakka_session_id: string | null;
   cse_id: string | null;
   origin: "vakka" | "external";
-  transport: "wrapper" | "rc" | "cli";
+  transport: "wrapper" | "rc" | "cli" | "pty";
   status: string;
   status_verb: "running" | "awaiting permission" | "awaiting input" | "starting";
   permission_pending: boolean;
@@ -188,12 +191,58 @@ export function fetchTranscript(
   );
 }
 
+export interface BackgroundTasksResponse {
+  tasks: BackgroundTask[];
+  turnInFlight: boolean;
+  queued: QueuedMessage[];
+}
+
+export function fetchBackgroundTasks(sdkSessionId: string, projectPath: string) {
+  return request<BackgroundTasksResponse>(
+    `/api/sessions/${sdkSessionId}/background-tasks?projectPath=${encodeURIComponent(projectPath)}`,
+  );
+}
+
+export function fetchAgentGraph(sdkId: string, projectPath: string) {
+  return request<AgentGraph>(
+    `/api/sessions/${encodeURIComponent(sdkId)}/agent-graph?projectPath=${encodeURIComponent(projectPath)}`,
+  );
+}
+
+// Cheap per-session rollup for the SwarmChip — cheaper than the full graph, so
+// the session list can fetch it lazily per visible session with a run.
+export function fetchAgentGraphSummary(sdkId: string, projectPath: string) {
+  return request<AgentGraphSummary>(
+    `/api/sessions/${encodeURIComponent(sdkId)}/agent-graph/summary?projectPath=${encodeURIComponent(projectPath)}`,
+  );
+}
+
+export function fetchSubagentTranscript(sdkSessionId: string, agentId: string, projectPath: string) {
+  return request<{ messages: NormalizedMessage[] }>(
+    `/api/sessions/${sdkSessionId}/subagents/${agentId}?projectPath=${encodeURIComponent(projectPath)}`,
+  ).then((r) => r.messages);
+}
+
+export function fetchBashTaskOutput(sdkSessionId: string, taskId: string, projectPath: string) {
+  return request<{ output: string }>(
+    `/api/sessions/${sdkSessionId}/bash-task/${taskId}?projectPath=${encodeURIComponent(projectPath)}`,
+  ).then((r) => r.output);
+}
+
+// `delivered` reports whether the command reached an actionable target (a known
+// session for kill; a *live* session for interrupt) — false means nothing could
+// receive it, so the UI must not imply success.
 export function killSession(id: string) {
-  return request<any>(`/api/sessions/${id}/kill`, { method: "POST" });
+  return request<{ ok: boolean; delivered: boolean; commandId?: string }>(
+    `/api/sessions/${id}/kill`,
+    { method: "POST" },
+  );
 }
 
 export function interruptSession(id: string) {
-  return request<any>(`/api/sessions/${id}/interrupt`, { method: "POST" });
+  return request<{ ok: boolean; delivered: boolean }>(`/api/sessions/${id}/interrupt`, {
+    method: "POST",
+  });
 }
 
 export function restartSession(id: string) {
@@ -205,6 +254,20 @@ export function sendMessage(sessionId: string, text: string, images?: { type: st
     method: "POST",
     body: JSON.stringify({ text, images }),
   });
+}
+
+// Best-effort, model-mediated request to stop a background task. Delivers a
+// natural-language instruction to the live agent's input; the model may honor
+// it via its TaskStop tool. `delivered` reports only that the instruction was
+// sent, NEVER that the task actually stopped.
+export function requestStopTask(sdkId: string, taskId: string, projectPath?: string) {
+  return request<{ ok: boolean; delivered: boolean }>(
+    `/api/sessions/${encodeURIComponent(sdkId)}/request-stop`,
+    {
+      method: "POST",
+      body: JSON.stringify({ taskId, projectPath }),
+    },
+  );
 }
 
 export function respondPermission(

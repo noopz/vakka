@@ -83,6 +83,32 @@ describe("buildLiveView", () => {
     expect(view[0].started_at).toBe(new Date(1700000000000).toISOString());
   });
 
+  test("pty-spawned active session emits origin vakka + transport pty", async () => {
+    createSession(db, {
+      id: "p1",
+      project_path: PROJECT_PATH,
+      model: "opus",
+      control_mode: "pty-spawned",
+    });
+    updateSessionPid(db, "p1", 9100);
+    updateSessionStatus(db, "p1", "running");
+
+    const view = await buildLiveView({
+      db,
+      liveProcesses: [],
+      projects: [project()],
+      projectsRoot: tmpRoot,
+    });
+    expect(view).toHaveLength(1);
+    expect(view[0]).toMatchObject({
+      origin: "vakka",
+      transport: "pty",
+      vakka_session_id: "p1",
+      pid: 9100,
+      status_verb: "running",
+    });
+  });
+
   test("external CLI in registered project resolves slug + sdk_session_id", async () => {
     const uuid = "11111111-1111-4111-8111-111111111111";
     makeJsonl(uuid);

@@ -14,7 +14,11 @@ const buildOptions: esbuild.BuildOptions = {
   minify: process.env.NODE_ENV === "production",
   treeShaking: true,
   entryNames: "[name]",
-  // JS entry produces public/index.js, CSS entry produces public/app.css
+  // JS entry produces public/index.js, CSS entry produces public/app.css.
+  // Fonts under /fonts/* are served at runtime by express.static (public/);
+  // mark them external so esbuild leaves the url() reference untouched rather
+  // than trying to resolve/bundle the asset at build time.
+  external: ["/fonts/*"],
 };
 
 if (isWatch) {

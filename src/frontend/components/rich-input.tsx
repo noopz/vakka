@@ -1,7 +1,8 @@
 
 import { useSignal } from "@preact/signals";
-import { useRef } from "preact/hooks";
-import { wsState } from "../signals/index.js";
+import { useRef, useEffect } from "preact/hooks";
+import { wsState, slashCommands } from "../signals/index.js";
+import type { SlashCommand } from "../../shared/slash-commands.js";
 import { Clickable } from "./clickable.js";
 
 export interface ImageAttachment {
@@ -18,10 +19,14 @@ interface RichInputProps {
   permissionLabel?: string;
 }
 
-const SLASH_COMMANDS = [
+// Always-available fallbacks. The live list (slashCommands signal) is only
+// populated by the pty /context drive, so sdk-wrapper/RC sessions depend on
+// these — keep /model here (see internal design notes).
+const BUILTIN_SLASH = [
+  { command: "/context", description: "Show context usage" },
   { command: "/compact", description: "Compact context window" },
   { command: "/clear", description: "Start fresh session" },
-  { command: "/model", description: "Change model (sonnet/opus/haiku)" },
+  { command: "/model", description: "Switch model" },
 ];
 
 export function RichInput({ onSend, onInterrupt, isStreaming, disabled, permissionLabel }: RichInputProps) {
@@ -31,6 +36,16 @@ export function RichInput({ onSend, onInterrupt, isStreaming, disabled, permissi
   const slashIndex = useSignal(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const slashDropdownRef = useRef<HTMLDivElement>(null);
+
+  // Keep the keyboard-selected slash item scrolled into view as the user
+  // arrows through the (now-scrollable, capped-height) command list. We query
+  // the active child from the dropdown container rather than ref-forwarding
+  // through Clickable (a function component that doesn't forward refs).
+  useEffect(() => {
+    const active = slashDropdownRef.current?.querySelector<HTMLElement>(".slash-item.active");
+    active?.scrollIntoView({ block: "nearest" });
+  }, [slashIndex.value, showSlash.value]);
 
   const resize = () => {
     const el = textareaRef.current;
@@ -49,7 +64,18 @@ export function RichInput({ onSend, onInterrupt, isStreaming, disabled, permissi
     slashIndex.value = 0;
   };
 
-  const filtered = SLASH_COMMANDS.filter((c) =>
+  // Read slashCommands.value here so Preact tracks it reactively.
+  const liveCommands = slashCommands.value.map((c: SlashCommand) => ({
+    command: "/" + c.name,
+    description: c.description ?? c.source,
+  }));
+  // Merge: live list wins; builtins fill gaps (so common commands work pre-fetch).
+  const allCommands = (() => {
+    const seen = new Set(liveCommands.map((c) => c.command));
+    return [...liveCommands, ...BUILTIN_SLASH.filter((b) => !seen.has(b.command))];
+  })();
+
+  const filtered = allCommands.filter((c) =>
     c.command.startsWith(text.value.split(" ")[0])
   );
 
@@ -227,7 +253,7 @@ export function RichInput({ onSend, onInterrupt, isStreaming, disabled, permissi
       onDrop={handleDrop}
     >
       {showSlash.value && filtered.length > 0 && (
-        <div class="slash-dropdown">
+        <div class="slash-dropdown" ref={slashDropdownRef}>
           {filtered.map((cmd, i) => (
             <Clickable
               key={cmd.command}

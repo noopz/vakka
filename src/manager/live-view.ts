@@ -4,7 +4,8 @@
 //   liveProcesses ⨝ activeSessions ⨝ external-jsonl
 // with one authoritative LiveSessionView[] feed.
 //
-// v1 invariant (strict): origin === "vakka" ⇔ transport === "wrapper".
+// invariant: origin === "vakka" ⇒ transport is "wrapper" (sdk-wrapper) or
+// "pty" (pty-spawned, the real claude in a PTY). External rows use "rc"/"cli".
 // CC manifests carry the `claude` child PID, not the Vakka wrapper Bun PID,
 // so a pid-join cannot detect RC-on-Vakka. All RC rows emit origin:"external".
 //
@@ -18,6 +19,7 @@ import type { LiveProcess } from "./live-processes.js";
 import type { LiveSessionView, LiveStatusVerb, SessionRow, SessionStatus } from "../shared/types.js";
 import { getActiveSessions } from "../db/queries.js";
 import { listExternalCandidates, type ListOptions } from "./external-transcripts.js";
+import { cwdUnderProject } from "../shared/paths.js";
 import { projectKeyForCwd } from "./project-key.js";
 
 export interface ProjectLite {
@@ -105,9 +107,12 @@ function findProjectForCwd(
   cwd: string,
   projects: ProjectLite[],
 ): { path: string; slug: string } | null {
+  // Shared case-insensitive + subdirectory match (see shared/paths.ts).
+  // Longest matching project wins so nested registrations attribute to the
+  // most specific project.
   let best: ProjectLite | null = null;
   for (const p of projects) {
-    if (cwd === p.path || cwd.startsWith(p.path + "/")) {
+    if (cwdUnderProject(cwd, p.path)) {
       if (!best || p.path.length > best.path.length) best = p;
     }
   }
@@ -164,7 +169,7 @@ export async function buildLiveView(args: BuildLiveViewArgs): Promise<LiveSessio
       vakka_session_id: s.id,
       cse_id: null,
       origin: "vakka",
-      transport: "wrapper",
+      transport: s.control_mode === "pty-spawned" ? "pty" : "wrapper",
       status: s.status,
       status_verb: vakkaStatusVerb(s.status),
       permission_pending: s.status === "waiting_permission",

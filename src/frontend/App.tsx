@@ -20,6 +20,7 @@ import { ProjectHomeRoute } from "./routes/project-home-route.js";
 import { ChatRoute } from "./routes/chat-route.js";
 import { RcRoute } from "./routes/rc-route.js";
 import { CliRoute } from "./routes/cli-route.js";
+import { AgentsRoute } from "./routes/agents-route.js";
 
 export function App() {
   const authenticated = useSignal(false);
@@ -141,6 +142,7 @@ export function App() {
           <Route path="/p/:slug/s/:sdkId" component={ChatRoute} />
           <Route path="/rc/:cseId" component={RcRoute} />
           <Route path="/cli/:sdkId" component={CliRoute} />
+          <Route path="/agents/:sdkId" component={AgentsRoute} />
           <Route default component={HomeRoute} />
         </Router>
       </div>

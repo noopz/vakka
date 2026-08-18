@@ -31,6 +31,7 @@ export interface ShutdownDeps {
   db: Database;
   mqttClient: MqttClient;
   healthCheckTimer?: ReturnType<typeof setInterval>;
+  ptyIngestServer?: { stop: () => void };
 }
 
 export function shutdown(signal: string, deps: ShutdownDeps): void {
@@ -58,6 +59,11 @@ export function shutdown(signal: string, deps: ShutdownDeps): void {
   }
 
   if (deps.healthCheckTimer) clearInterval(deps.healthCheckTimer);
+  try {
+    deps.ptyIngestServer?.stop();
+  } catch {
+    /* ignore */
+  }
 
   // Publish the "down" beacon and wait for the network to confirm before exiting.
   let exited = false;

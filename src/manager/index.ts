@@ -4,12 +4,13 @@ import { homedir } from "node:os";
 import type { MqttClient } from "mqtt";
 
 import { getConfig } from "../shared/config.js";
-import { createMQTTClient, commandTopics, systemTopics } from "../shared/mqtt.js";
+import { createMQTTClient, commandTopics, systemTopics, topics } from "../shared/mqtt.js";
 import { logger } from "../shared/logger.js";
 import { initDatabase } from "../db/schema.js";
 import {
   createSession,
   getSession,
+  getSessionsBySdkIds,
   getProject,
   upsertProject,
   updateSessionPid,
@@ -17,6 +18,8 @@ import {
   copyMessages,
 } from "../db/queries.js";
 import { spawnAgent, spawnRcClaude, killAgent, healthCheck } from "./spawner.js";
+import { handleSpawnPtyClaude, startPtyIngestServer } from "./pty-spawn.js";
+import { runStartupSelfCheck } from "../agent/context-parser.js";
 import { awaitManifestForPid } from "./rc-attached.js";
 import { setupManagerMQTTHandler } from "./mqtt-handler.js";
 import { shutdown, setRestarting } from "./shutdown.js";
@@ -65,6 +68,29 @@ mqttClient.on("error", (err) => {
 // 5. Periodic health check — mark dead sessions as failed, run every 30s.
 //    Initial sweep is replaced by reconcileOnStartup below (gated on subs).
 const healthCheckTimer = setInterval(() => healthCheck(db), 30_000);
+
+// Localhost ingest sink for cc-pty-preload streamed events (PID→session→MQTT).
+// A port collision here must not crash the manager — degrade pty-spawned mode
+// only; other control modes keep working.
+let ptyIngestServer: { stop: () => void } | undefined;
+try {
+  ptyIngestServer = startPtyIngestServer(db, mqttClient);
+} catch (err) {
+  logger.error("manager", "Failed to start PTY ingest server (pty-spawned mode unavailable)", err);
+}
+
+// Canary: confirm the /context parser still handles a known-good render. A
+// failure here means a parser regression (CC-render drift is caught separately
+// at runtime, where a failed live parse falls back to the token gauge).
+{
+  const sc = runStartupSelfCheck();
+  if (!sc.ok) {
+    logger.warn(
+      "context",
+      `/context parser selfCheck FAILED — pty-spawned context will fall back to the token gauge. Issues: ${sc.warnings.join("; ")}`,
+    );
+  }
+}
 
 // ── Command handling ─────────────────────────────────────────────────
 
@@ -226,6 +252,17 @@ function handleSpawn(commandId: string, data: Record<string, any>): void {
     handleSpawnRcClaude(commandId, resolvedPath, model, data).catch((err) => {
       logger.error("manager", `rc-spawned spawn failed`, err);
       publishResponse(commandId, { ok: false, error: err?.message ?? String(err) });
+    });
+    return;
+  }
+
+  if (controlMode === "pty-spawned") {
+    handleSpawnPtyClaude(commandId, resolvedPath, model, data, {
+      db,
+      publishResponse,
+      publishPtyOut: (sid, chunk) => {
+        mqttClient.publish(topics(sid).ptyOut, Buffer.from(chunk));
+      },
     });
     return;
   }
@@ -493,6 +530,29 @@ function handleResume(commandId: string, data: Record<string, any>): void {
     return;
   }
 
+  // pty-spawned sessions resume by relaunching `claude --resume <sdk_session_id>`
+  // in a fresh PTY (a NEW claude session id results, like rc-spawned). Re-route
+  // to handleSpawnPtyClaude rather than the sdk-wrapper spawner.
+  if (session.control_mode === "pty-spawned") {
+    handleSpawnPtyClaude(
+      commandId,
+      session.project_path,
+      session.model,
+      {
+        resumeSessionId: session.sdk_session_id,
+        resumedFromVakkaId: sessionId,
+      },
+      {
+        db,
+        publishResponse,
+        publishPtyOut: (sid, chunk) => {
+          mqttClient.publish(topics(sid).ptyOut, Buffer.from(chunk));
+        },
+      },
+    );
+    return;
+  }
+
   updateSessionStatus(db, sessionId, "starting");
 
   const { pid } = spawnAgent({
@@ -524,7 +584,9 @@ function handleKill(commandId: string, data: Record<string, any>): void {
     return;
   }
 
-  const session = getSession(db, sessionId);
+  // Resolve BOTH id forms (DB PK from chat, sdk_session_id from the inspector)
+  // so a kill keyed on an sdk id finds the real row instead of no-oping.
+  const session = getSession(db, sessionId) ?? getSessionsBySdkIds(db, [sessionId]).get(sessionId);
   if (!session) {
     publishResponse(commandId, { ok: false, error: `Session not found: ${sessionId}` });
     return;
@@ -533,10 +595,10 @@ function handleKill(commandId: string, data: Record<string, any>): void {
   if (session.pid != null) {
     killAgent(session.pid);
   }
-  updateSessionStatus(db, sessionId, "completed");
+  updateSessionStatus(db, session.id, "killed");
 
-  publishResponse(commandId, { ok: true, sessionId });
-  logger.info("manager", `Killed session ${sessionId}`);
+  publishResponse(commandId, { ok: true, sessionId: session.id });
+  logger.info("manager", `Killed session ${session.id}`);
 }
 
 function handleRestart(commandId: string, data: Record<string, any>): void {
@@ -556,7 +618,7 @@ function handleRestart(commandId: string, data: Record<string, any>): void {
   if (session.pid != null) {
     killAgent(session.pid);
   }
-  updateSessionStatus(db, sessionId, "completed");
+  updateSessionStatus(db, sessionId, "killed");
 
   // Spawn a new session with the same project
   const newSessionId = crypto.randomUUID();
@@ -598,7 +660,7 @@ function handleRestartManager(commandId: string, _data: Record<string, any>): vo
   const begin = () => {
     if (dispatched) return;
     dispatched = true;
-    shutdown("RESTART", { db, mqttClient, healthCheckTimer });
+    shutdown("RESTART", { db, mqttClient, healthCheckTimer, ptyIngestServer });
   };
   mqttClient.publish(
     commandTopics.response,
@@ -612,7 +674,7 @@ function handleRestartManager(commandId: string, _data: Record<string, any>): vo
 
 // ── Graceful shutdown ────────────────────────────────────────────────
 
-const shutdownDeps = { db, mqttClient, healthCheckTimer };
+const shutdownDeps = { db, mqttClient, healthCheckTimer, ptyIngestServer };
 
 process.on("SIGTERM", () => shutdown("SIGTERM", shutdownDeps));
 process.on("SIGINT", () => shutdown("SIGINT", shutdownDeps));

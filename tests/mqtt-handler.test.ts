@@ -7,6 +7,7 @@ import {
   upsertProject,
 } from "../src/db/queries.js";
 import { handleEnvelope } from "../src/manager/mqtt-handler.js";
+import { ptyRegistry } from "../src/manager/pty-spawn.js";
 import { rowToNormalizedMessage } from "../src/manager/chat-message-projection.js";
 
 let db: Database;
@@ -25,6 +26,49 @@ function rows() {
 function normalized() {
   return rows().map(rowToNormalizedMessage);
 }
+
+describe("handleEnvelope: pty interrupt", () => {
+  test("writes Esc and publishes a synthetic result so busy can't stick", async () => {
+    const PID_SID = "pty-interrupt";
+    createSession(db, {
+      id: PID_SID,
+      project_path: "/tmp/p",
+      model: "opus",
+      control_mode: "pty-spawned",
+    });
+    const writes: string[] = [];
+    ptyRegistry.set(PID_SID, {
+      pid: 1,
+      exited: Promise.resolve(0),
+      writeInput: (s: string) => writes.push(s),
+      resize: () => {},
+    });
+    const published: Array<{ topic: string; payload: string }> = [];
+    const fakeMqtt = {
+      publish: (topic: string, payload: string) => published.push({ topic, payload }),
+    } as unknown as Parameters<typeof handleEnvelope>[1];
+
+    handleEnvelope(db, fakeMqtt, {}, PID_SID, "interrupt", {});
+
+    // Synthetic result is published synchronously so the frontend clears busy
+    // even when the interrupt lands during a local tool run (no real result).
+    const result = published.find((p) => {
+      try {
+        return JSON.parse(p.payload)?.type === "result";
+      } catch {
+        return false;
+      }
+    });
+    expect(result).toBeDefined();
+    expect(result!.topic.endsWith("/output")).toBe(true);
+
+    // Esc is delivered under the async lock (microtask).
+    await new Promise((r) => setTimeout(r, 0));
+    expect(writes).toContain("\x1b");
+
+    ptyRegistry.delete(PID_SID);
+  });
+});
 
 describe("handleEnvelope: output assistant + tool_use", () => {
   test("persists assistant text + tool_use rows; broadcast safe", () => {
@@ -144,6 +188,32 @@ describe("handleEnvelope: tool_result with denormalized name/summary", () => {
       expect(result.toolName).toBe("Edit");
       expect(result.toolSummary).toBe("/x.ts (replace_all)");
     }
+  });
+
+  test("resume replay: a tool_result with an already-persisted tool_use_id is not duplicated", () => {
+    handleEnvelope(db, null, {}, SID, "output", {
+      type: "assistant",
+      message: {
+        id: "m1",
+        content: [{ type: "tool_use", id: "tu-dup", name: "Bash", input: { command: "ls" } }],
+      },
+    });
+    const resultEnvelope = {
+      type: "user",
+      message: {
+        content: [{ type: "tool_result", tool_use_id: "tu-dup", content: "a\nb\nc" }],
+      },
+    };
+    // First delivery persists one row; a resume replay (preload restarts with an
+    // empty seen-set and the first request body carries full history) re-delivers
+    // the same tool_result — it must NOT create a second row.
+    handleEnvelope(db, null, {}, SID, "output", resultEnvelope);
+    handleEnvelope(db, null, {}, SID, "output", resultEnvelope);
+
+    const results = normalized().filter(
+      (m) => m.kind === "tool_result" && m.toolUseId === "tu-dup",
+    );
+    expect(results).toHaveLength(1);
   });
 });
 
@@ -311,6 +381,25 @@ describe("handleEnvelope: side-effects (no rows)", () => {
       | { status: string }
       | null;
     expect(s?.status).toBe("completed");
+  });
+
+  test("a terminal 'killed' status is NOT overwritten by a later 'completed'", () => {
+    // handleKill wrote killed; the dying wrapper then publishes {status:completed}.
+    handleEnvelope(db, null, {}, SID, "status", { status: "killed" });
+    handleEnvelope(db, null, {}, SID, "status", { status: "completed" });
+    const s = db.query("SELECT status FROM sessions WHERE id = ?1").get(SID) as
+      | { status: string }
+      | null;
+    expect(s?.status).toBe("killed");
+  });
+
+  test("a re-published 'killed' after killed is a no-op (stays killed)", () => {
+    handleEnvelope(db, null, {}, SID, "status", { status: "killed" });
+    handleEnvelope(db, null, {}, SID, "status", { status: "killed" });
+    const s = db.query("SELECT status FROM sessions WHERE id = ?1").get(SID) as
+      | { status: string }
+      | null;
+    expect(s?.status).toBe("killed");
   });
 });
 

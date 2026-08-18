@@ -1,7 +1,7 @@
 import { Router } from "express";
 import type { Database } from "bun:sqlite";
 import type { MqttClient } from "mqtt";
-import { readdirSync, existsSync, readFileSync } from "node:fs";
+import { readdirSync, existsSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { homedir } from "node:os";
 import { topics, commandTopics } from "../shared/mqtt.js";
@@ -13,6 +13,20 @@ import type { NormalizedMessage } from "../shared/message-types.js";
 import { RC_ATTACHED_PROJECT_PATH } from "../shared/types.js";
 import { listExternalCandidates } from "../manager/external-transcripts.js";
 import { decodeTranscript } from "../manager/transcript-decoder.js";
+import { listSubagents, decodeSubagent } from "../manager/subagent-reader.js";
+import { readAgentGraph } from "../manager/agent-graph.js";
+import { summarizeGraph } from "../shared/agent-graph-summary.js";
+import {
+  parseTaskNotifications,
+  discoverTasksDir,
+  listBashTasks,
+  readBashOutput,
+  readHistoricalBashOutput,
+} from "../manager/task-registry.js";
+import { mergeBackgroundTasks, detectTurnInFlight } from "../manager/background-tasks.js";
+import { parseQueuedMessages } from "../manager/queued-messages.js";
+import { readJsonlRecordsCached } from "../manager/jsonl-cache.js";
+import { isUuid } from "../shared/uuid.js";
 import { listProjectSessions } from "../manager/session-listing.js";
 import { projectKeyForCwd } from "../manager/project-key.js";
 import { buildSlugMap } from "../manager/project-slug.js";
@@ -52,6 +66,16 @@ function managerOfflineGuard(res: any): boolean {
 
 export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: CcRcRelay): Router {
   const router = Router();
+
+  // One persistent subscription to the command-response topic for the router's
+  // lifetime. Per-request waiters (spawn, auto-resume) attach a commandId-filtered
+  // `message` listener and remove ONLY their own on settle — they must never
+  // unsubscribe the topic: mqtt unsubscribe isn't ref-counted, so the first
+  // waiter to finish would tear down delivery for every other in-flight waiter,
+  // 504ing them (two overlapping POST /sessions, or a spawn racing an auto-resume).
+  mqttClient.subscribe(commandTopics.response, (err) => {
+    if (err) logger.error("api", "Failed to subscribe to command response topic", err);
+  });
 
   // ── Health ───────────────────────────────────────────────────────────
 
@@ -321,7 +345,7 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
       model?: string;
       resumeFrom?: string;
       resumeFromExternal?: string;
-      controlMode?: "sdk-wrapper" | "rc-spawned";
+      controlMode?: "sdk-wrapper" | "rc-spawned" | "pty-spawned";
     };
     if (!projectPath) {
       res.status(400).json({ error: "projectPath is required" });
@@ -375,7 +399,6 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
     const timeout = setTimeout(() => {
       if (settled) return;
       settled = true;
-      mqttClient.unsubscribe(responseTopic);
       mqttClient.removeListener("message", onMessage);
       res.status(504).json({ error: "Spawn command timed out" });
     }, 10_000);
@@ -388,7 +411,6 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
-        mqttClient.unsubscribe(responseTopic);
         mqttClient.removeListener("message", onMessage);
         res.json(data.session ?? data);
       } catch (err) {
@@ -396,36 +418,39 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
       }
     }
 
-    mqttClient.subscribe(responseTopic, (err) => {
-      if (err) {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timeout);
-        logger.error("api", "Failed to subscribe to response topic", err);
-        res.status(500).json({ error: "Failed to subscribe for spawn response" });
-        return;
-      }
-
-      mqttClient.on("message", onMessage);
-
-      mqttClient.publish(
-        commandTopics.spawn,
-        JSON.stringify({ commandId, projectPath, model, resumeSessionId, resumedFromVakkaId: resumeFrom, forkSession, forkedFromSdkId, ...(controlMode ? { controlMode } : {}) }),
-      );
-
-      logger.info("api", `Spawn command sent: ${commandId} for ${projectPath}`);
-    });
+    // Uses the router's persistent response subscription — attach only our own
+    // listener + publish; never (un)subscribe per-request (see B2 above).
+    mqttClient.on("message", onMessage);
+    mqttClient.publish(
+      commandTopics.spawn,
+      JSON.stringify({ commandId, projectPath, model, resumeSessionId, resumedFromVakkaId: resumeFrom, forkSession, forkedFromSdkId, ...(controlMode ? { controlMode } : {}) }),
+    );
+    logger.info("api", `Spawn command sent: ${commandId} for ${projectPath}`);
   });
 
   router.post("/sessions/:id/kill", (req, res) => {
     if (managerOfflineGuard(res)) return;
+    const id = req.params.id;
+    // The inspector keys sessions by sdk_session_id; the chat route by DB PK.
+    // Resolve BOTH forms (mirror request-stop) to the real DB id so the manager
+    // can find + kill the process instead of no-oping on an unknown sdk id.
+    const session = queries.getSessionsBySdkIds(db, [id]).get(id) ?? queries.getSession(db, id);
+    // Only a known session can be killed — publishing for an unresolved id just
+    // no-ops in the manager, so report `delivered:false` instead of a false ok.
+    // (Kill deliberately does NOT gate on liveness: reaping a stuck/dead-process
+    // session is the whole point, so an existing row is enough to act on.)
+    if (!session) {
+      logger.info("api", `Kill for unknown session ${id} — not delivered`);
+      res.json({ ok: true, delivered: false });
+      return;
+    }
     const commandId = crypto.randomUUID();
     mqttClient.publish(
       commandTopics.kill,
-      JSON.stringify({ sessionId: req.params.id, commandId }),
+      JSON.stringify({ sessionId: session.id, commandId }),
     );
-    logger.info("api", `Kill command sent for session ${req.params.id}`);
-    res.json({ ok: true, commandId });
+    logger.info("api", `Kill command sent for session ${session.id}`);
+    res.json({ ok: true, commandId, delivered: true });
   });
 
   router.post("/sessions/:id/restart", (req, res) => {
@@ -528,11 +553,15 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
     const sessionId = req.params.id;
     // Request fresh context from agent by publishing to a request topic
     mqttClient.publish(`vakka/sessions/${sessionId}/context_request`, "{}");
-    // Wait up to 5s for the agent to respond on the context topic
+    // Wait up to 14s for a response. sdk-wrapper answers in <1s, but the
+    // pty-spawned driver must drive /context in the PTY and wait for the render
+    // to settle (~6-7s), so the timeout must exceed that. On cooldown/in-flight
+    // the manager serves a cached result immediately, so repeat requests are
+    // fast — only the first drive approaches this bound.
     const timeout = setTimeout(() => {
       pendingContextRequests.delete(sessionId);
       res.status(504).json({ error: "Context usage request timed out" });
-    }, 5_000);
+    }, 14_000);
     pendingContextRequests.set(sessionId, { res, timeout });
   });
 
@@ -554,7 +583,7 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
         res.status(400).json({ error: "projectPath query param is required" });
         return;
       }
-      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(sdkId)) {
+      if (!isUuid(sdkId)) {
         res.status(400).json({ error: "invalid session id" });
         return;
       }
@@ -570,19 +599,13 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
 
       const projectKey = projectKeyForCwd(projectPath);
       const filePath = join(homedir(), ".claude", "projects", projectKey, `${sdkId}.jsonl`);
-      if (!existsSync(filePath)) {
+      // mtime+size-keyed cache: this route is live-polled every 2s per open
+      // snoop tab; without the cache every tick re-read + re-parsed the whole
+      // multi-MB file synchronously even when nothing changed.
+      const allRecords = readJsonlRecordsCached(filePath);
+      if (!allRecords) {
         res.status(404).json({ error: "transcript not found" });
         return;
-      }
-      const text = readFileSync(filePath, "utf8");
-      const allRecords: any[] = [];
-      for (const line of text.split("\n")) {
-        if (!line) continue;
-        try {
-          allRecords.push(JSON.parse(line));
-        } catch {
-          // skip malformed
-        }
       }
       const total = allRecords.length;
       const end = before != null && Number.isFinite(before)
@@ -604,6 +627,174 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
     } catch (err) {
       logger.error("api", "Failed to read transcript", err);
       res.status(500).json({ error: "Failed to read transcript" });
+    }
+  });
+
+  // ── Background tasks (Task subagents + background bash) ───────────────
+
+  // The full background-task tree for a session: subagents (with drill-into)
+  // and background bash, with authoritative status from <task-notification>s.
+  router.get("/sessions/:id/background-tasks", async (req, res) => {
+    try {
+      const sdkId = req.params.id;
+      const projectPath = String(req.query.projectPath ?? "");
+      if (!projectPath) {
+        res.status(400).json({ error: "projectPath query param is required" });
+        return;
+      }
+      if (!isUuid(sdkId)) {
+        res.status(400).json({ error: "invalid session id" });
+        return;
+      }
+      const projectKey = projectKeyForCwd(projectPath);
+      const subs = await listSubagents(sdkId, projectKey);
+
+      // Parse <task-notification> records from the parent jsonl (if present).
+      // Cached by mtime+size — this route is polled every 4s per open tab and
+      // previously re-read + re-parsed the whole file synchronously each tick.
+      const parentPath = join(homedir(), ".claude", "projects", projectKey, `${sdkId}.jsonl`);
+      const parentRecords: any[] = readJsonlRecordsCached(parentPath) ?? [];
+      const notifications = parseTaskNotifications(parentRecords);
+
+      const tasksDir = discoverTasksDir(sdkId, projectKey, {
+        projectsRoot: join(homedir(), ".claude/projects"),
+      });
+      const bash = tasksDir ? listBashTasks(tasksDir) : [];
+
+      const tasks = mergeBackgroundTasks(subs, bash, notifications);
+
+      const live = listLiveProcesses().some((p) => p.sdk_session_id === sdkId);
+      const turnInFlight = detectTurnInFlight(parentRecords, live);
+      const queued = parseQueuedMessages(parentRecords);
+
+      res.json({ tasks, turnInFlight, queued });
+    } catch (err) {
+      logger.error("api", "Failed to list background tasks", err);
+      res.status(500).json({ error: "Failed to list background tasks" });
+    }
+  });
+
+  // The agent-graph for a session: nodes (session/agent/bash) + workflow runs
+  // (phases + monotonic phase pointer), cold-built from on-disk artifacts.
+  router.get("/sessions/:id/agent-graph", async (req, res) => {
+    try {
+      const sdkId = req.params.id;
+      const projectPath = String(req.query.projectPath ?? "");
+      if (!projectPath) {
+        res.status(400).json({ error: "projectPath query param is required" });
+        return;
+      }
+      if (!isUuid(sdkId)) {
+        res.status(400).json({ error: "invalid session id" });
+        return;
+      }
+      const projectKey = projectKeyForCwd(projectPath);
+      const liveSessionIds = new Set(
+        listLiveProcesses()
+          .map((p) => p.sdk_session_id)
+          .filter((x): x is string => !!x),
+      );
+      const graph = await readAgentGraph(sdkId, projectKey, { liveSessionIds });
+      graph.updatedAt = Date.now();
+      res.json(graph);
+    } catch (err) {
+      logger.error("api", "Failed to build agent graph", err);
+      res.status(500).json({ error: "Failed to build agent graph" });
+    }
+  });
+
+  // Cheap rollup of a session's graph for the app-wide SwarmChip — the same
+  // build as /agent-graph but returns only the tiny summary, so the session
+  // list can fetch it lazily per visible session without shipping the full
+  // node/run payload. Same guards + projectKey strip as the graph route.
+  router.get("/sessions/:id/agent-graph/summary", async (req, res) => {
+    try {
+      const sdkId = req.params.id;
+      const projectPath = String(req.query.projectPath ?? "");
+      if (!projectPath) {
+        res.status(400).json({ error: "projectPath query param is required" });
+        return;
+      }
+      if (!isUuid(sdkId)) {
+        res.status(400).json({ error: "invalid session id" });
+        return;
+      }
+      const projectKey = projectKeyForCwd(projectPath);
+      const liveSessionIds = new Set(
+        listLiveProcesses()
+          .map((p) => p.sdk_session_id)
+          .filter((x): x is string => !!x),
+      );
+      const graph = await readAgentGraph(sdkId, projectKey, { liveSessionIds });
+      res.json(summarizeGraph(graph));
+    } catch (err) {
+      logger.error("api", "Failed to build agent graph summary", err);
+      res.status(500).json({ error: "Failed to build agent graph summary" });
+    }
+  });
+
+  // Lazy: decode one subagent's full transcript.
+  router.get("/sessions/:id/subagents/:agentId", async (req, res) => {
+    try {
+      const sdkId = req.params.id;
+      const agentId = req.params.agentId;
+      const projectPath = String(req.query.projectPath ?? "");
+      if (!projectPath) {
+        res.status(400).json({ error: "projectPath query param is required" });
+        return;
+      }
+      // Guard the session id like the sibling routes: Express decodes %2F, so an
+      // unvalidated id would let `..%2Fother` traverse into another session's dir.
+      if (!isUuid(sdkId)) {
+        res.status(400).json({ error: "invalid session id" });
+        return;
+      }
+      if (!/^[0-9a-f]+$/.test(agentId)) {
+        res.status(400).json({ error: "invalid agent id" });
+        return;
+      }
+      const projectKey = projectKeyForCwd(projectPath);
+      const messages = await decodeSubagent(sdkId, projectKey, agentId);
+      res.json({ messages });
+    } catch (err) {
+      logger.error("api", "Failed to decode subagent", err);
+      res.status(500).json({ error: "Failed to decode subagent" });
+    }
+  });
+
+  // Lazy: read one background-bash task's stdout.
+  router.get("/sessions/:id/bash-task/:taskId", (req, res) => {
+    try {
+      const sdkId = req.params.id;
+      const taskId = req.params.taskId;
+      const projectPath = String(req.query.projectPath ?? "");
+      if (!projectPath) {
+        res.status(400).json({ error: "projectPath query param is required" });
+        return;
+      }
+      if (!isUuid(sdkId)) {
+        res.status(400).json({ error: "invalid session id" });
+        return;
+      }
+      // Only bash task ids (b*): an a* id is a subagent symlink, and reading it
+      // would follow the link and serve the agent jsonl as "bash output".
+      if (!/^b[0-9a-z]+$/.test(taskId)) {
+        res.status(400).json({ error: "invalid task id" });
+        return;
+      }
+      const projectKey = projectKeyForCwd(projectPath);
+      const projectsRoot = join(homedir(), ".claude/projects");
+      const tasksDir = discoverTasksDir(sdkId, projectKey, { projectsRoot });
+      // Live path: /tmp registry .output. Historical fallback: once the session
+      // ends the registry is reaped, but CC persists stdout under
+      // <session>/tool-results/<taskId>.txt.
+      const output =
+        (tasksDir ? readBashOutput(tasksDir, taskId) : null) ??
+        readHistoricalBashOutput(join(projectsRoot, projectKey, sdkId), taskId);
+      res.json({ output: output ?? "" });
+    } catch (err) {
+      logger.error("api", "Failed to read bash task", err);
+      res.status(500).json({ error: "Failed to read bash task" });
     }
   });
 
@@ -688,7 +879,6 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
       const timeout = setTimeout(() => {
         if (settled) return;
         settled = true;
-        mqttClient.unsubscribe(responseTopic);
         mqttClient.removeListener("message", onMessage);
         res.status(504).json({ error: "Auto-resume timed out" });
       }, 15_000);
@@ -701,7 +891,6 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
           if (settled) return;
           settled = true;
           clearTimeout(timeout);
-          mqttClient.unsubscribe(responseTopic);
           mqttClient.removeListener("message", onMessage);
           if (!data.ok) {
             res.status(500).json({ error: data.error ?? "Auto-resume failed" });
@@ -713,6 +902,24 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
           // us which path ran.
           const resumedId: string = data.sessionId ?? sessionId;
           if (resumedId !== sessionId) {
+            // A new id means either rc-spawned (CC mints a fresh cseId) or
+            // pty-spawned (handleSpawnPtyClaude mints a new vakka id). Both
+            // wrote their session row (with control_mode) to the DB *before*
+            // publishing this resume response, so the row is already readable.
+            // pty-spawned sessions are never in the rc registry, so polling
+            // getRcSession for them would just time out and drop the prompt —
+            // short-circuit straight to the input-topic delivery instead.
+            const resumedSession = queries.getSession(db, resumedId);
+            if (resumedSession?.control_mode === "pty-spawned") {
+              const t = topics(resumedId);
+              mqttClient.publish(t.input, JSON.stringify({ text, images }));
+              logger.info(
+                "api",
+                `[${sessionId.slice(0, 8)}] auto-resumed as new session ${resumedId.slice(0, 8)} (pty-spawned) — user: "${text.slice(0, 100)}"`,
+              );
+              res.json({ ok: true, sessionId: resumedId, resumed: true });
+              return;
+            }
             // rc-spawned resume: deliver the buffered input down the relay to
             // the new CC instance, then hand the new id back so the frontend
             // re-targets its chat tab.
@@ -748,10 +955,22 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
                   `[${sessionId.slice(0, 8)}] auto-resumed as rc-spawned ${resumedId.slice(0, 8)} — user: "${text.slice(0, 100)}"`,
                 );
               } else {
+                // rc-spawned resume whose relay never registered the new CC
+                // instance. There is NO delivery path here — the input topic
+                // has no consumer for rc sessions (pty-spawned was already
+                // short-circuited above) — so surface the failure instead of
+                // returning ok:true while the message silently vanishes.
                 logger.warn(
                   "api",
-                  `[${resumedId.slice(0, 8)}] rc-spawned resume is up but relay never registered it — first message not delivered`,
+                  `[${sessionId.slice(0, 8)}] rc-spawned resume ${resumedId.slice(0, 8)} is up but the relay never registered it — first message NOT delivered`,
                 );
+                res.status(502).json({
+                  error:
+                    "Session resumed, but the RC relay did not register it in time — your message was not delivered. Please resend.",
+                  sessionId: resumedId,
+                  resumed: true,
+                });
+                return;
               }
               res.json({ ok: true, sessionId: resumedId, resumed: true });
             })();
@@ -769,24 +988,14 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
         }
       }
 
-      mqttClient.subscribe(responseTopic, (err) => {
-        if (err) {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timeout);
-          res.status(500).json({ error: "Failed to subscribe for auto-resume response" });
-          return;
-        }
-        mqttClient.on("message", onMessage);
-        mqttClient.publish(
-          commandTopics.resume,
-          JSON.stringify({ commandId, sessionId }),
-        );
-        logger.info(
-          "api",
-          `Auto-resume (in-place) for dead session ${sessionId.slice(0, 8)} (sdk=${session.sdk_session_id?.slice(0, 8)})`,
-        );
-      });
+      // Uses the router's persistent response subscription (see B2) — attach our
+      // listener + publish; no per-request (un)subscribe.
+      mqttClient.on("message", onMessage);
+      mqttClient.publish(commandTopics.resume, JSON.stringify({ commandId, sessionId }));
+      logger.info(
+        "api",
+        `Auto-resume (in-place) for dead session ${sessionId.slice(0, 8)} (sdk=${session.sdk_session_id?.slice(0, 8)})`,
+      );
       return;
     }
 
@@ -825,6 +1034,64 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
     mqttClient.publish(t.input, JSON.stringify({ text, images }));
     logger.info("api", `[${sessionId.slice(0, 8)}] user: "${text.slice(0, 100)}"${images?.length ? ` (+${images.length} images)` : ""}`);
     res.json({ ok: true, sessionId });
+  });
+
+  // Best-effort, model-mediated "request stop" for a background task. This is
+  // NOT a hard kill — there is no per-task process handle. We deliver a
+  // natural-language instruction to the live agent's input (the SAME MQTT
+  // input publish the messages route uses) and let the model decide whether to
+  // honor it via its TaskStop tool. The response reports only whether the
+  // instruction was *delivered*, never that the task actually stopped.
+  //
+  // `:id` is the agent-graph key (sdk_session_id), matching the other
+  // /sessions/:id/agent-graph* routes; we resolve it to the vakka session row
+  // (falling back to a primary-key lookup) so we can publish to its input
+  // topic. Delivery only makes sense for a live pty-spawned/sdk-wrapper session
+  // whose input topic has a consumer — rc sessions have none here, so they
+  // report delivered:false rather than silently dropping the instruction.
+  router.post("/sessions/:id/request-stop", (req, res) => {
+    const id = req.params.id;
+    const { taskId } = req.body as { taskId?: string };
+    if (!isUuid(id)) {
+      res.status(400).json({ error: "invalid session id" });
+      return;
+    }
+    if (typeof taskId !== "string" || !/^b[0-9a-z]+$/i.test(taskId)) {
+      res.status(400).json({ error: "invalid taskId" });
+      return;
+    }
+
+    const session = queries.getSessionsBySdkIds(db, [id]).get(id) ?? queries.getSession(db, id);
+    const live =
+      session != null &&
+      ["starting", "running", "waiting_permission", "waiting_input"].includes(session.status);
+    const deliverable =
+      session != null &&
+      live &&
+      (session.control_mode === "pty-spawned" || session.control_mode === "sdk-wrapper");
+
+    let delivered = false;
+    if (session && deliverable) {
+      const instruction = `Please stop the background task ${taskId} using the TaskStop tool.`;
+      // Persist+broadcast so the requested stop is visible in the transcript
+      // (the wrapper does not echo input back), then publish to the input
+      // topic exactly like the plain live-delivery path of POST /messages.
+      persistAndBroadcastUserText(db, session.id, instruction);
+      const t = topics(session.id);
+      mqttClient.publish(t.input, JSON.stringify({ text: instruction }));
+      delivered = true;
+      logger.info(
+        "api",
+        `[${session.id.slice(0, 8)}] best-effort request-stop delivered for task ${taskId}`,
+      );
+    } else {
+      logger.info(
+        "api",
+        `[${id.slice(0, 8)}] request-stop for task ${taskId} not delivered (no live pty/wrapper target)`,
+      );
+    }
+
+    res.json({ ok: true, delivered });
   });
 
   // ── Permission & Question responses ──────────────────────────────────
@@ -954,11 +1221,29 @@ export function createApiRouter(db: Database, mqttClient: MqttClient, rcRelay?: 
   });
 
   router.post("/sessions/:id/interrupt", (req, res) => {
-    const sessionId = req.params.id;
-    const t = topics(sessionId);
-    mqttClient.publish(t.interrupt, JSON.stringify({ reason: "user" }));
-    logger.info("api", `Interrupt sent for session ${sessionId}`);
-    res.json({ ok: true });
+    if (managerOfflineGuard(res)) return;
+    const id = req.params.id;
+    // Resolve sdk id (inspector) or DB PK (chat) to the real DB id so the
+    // interrupt lands on the topic the manager actually consumes — publishing
+    // to the raw sdk id no-ops in the manager's PK-keyed interrupt handler.
+    const session = queries.getSessionsBySdkIds(db, [id]).get(id) ?? queries.getSession(db, id);
+    // An interrupt only means something for a session with a live process.
+    // Mirror request-stop: report `delivered` truthfully rather than always
+    // claiming ok, so the UI can't flash "Interrupt sent" when nothing (an
+    // unknown id, or a completed/dead session) could receive it.
+    const live =
+      session != null &&
+      ["starting", "running", "waiting_permission", "waiting_input"].includes(session.status);
+    let delivered = false;
+    if (session && live) {
+      const t = topics(session.id);
+      mqttClient.publish(t.interrupt, JSON.stringify({ reason: "user" }));
+      delivered = true;
+      logger.info("api", `Interrupt sent for session ${session.id}`);
+    } else {
+      logger.info("api", `Interrupt for ${id} not delivered (no live session)`);
+    }
+    res.json({ ok: true, delivered });
   });
 
   router.post("/sessions/:id/question", (req, res) => {

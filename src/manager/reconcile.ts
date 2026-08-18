@@ -36,7 +36,11 @@ export function reconcileOnStartup(db: Database): ReconcileResult {
     } else {
       // rc-attached/rc-spawned sessions don't speak Vekka's MQTT hello protocol —
       // their liveness is signalled via the relay's sse_open path, not awaitHello.
-      if (session.control_mode === 'rc-attached' || session.control_mode === 'rc-spawned') {
+      if (
+        session.control_mode === 'rc-attached' ||
+        session.control_mode === 'rc-spawned' ||
+        session.control_mode === 'pty-spawned'
+      ) {
         continue;
       }
       pending.push(session);
